@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -77,7 +78,15 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
             .setContentText("Kéo chấm mục tiêu tới nút cần bấm, sau đó nhấn Chạy.")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .build()
-        startForeground(1001, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                1001,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(1001, notification)
+        }
     }
 
     private fun createControlBar() {
