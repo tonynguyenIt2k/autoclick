@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">QRBatch Auto Click</string>
+    <string name="accessibility_service_label">QRBatch Auto Click Service</string>
+    <string name="accessibility_service_desc">Tự động chạm theo nhịp đồng bộ với trình chạy mã QR QRBatch.</string>
+</resources>

@@ -1,0 +1,146 @@
+package com.qrbatch.autoclick
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
+import kotlin.random.Random
+
+class AutoClickAccessibilityService : AccessibilityService() {
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var isRunning = false
+    private var completedCycles = 0
+
+    interface StatusListener {
+        fun onProgress(running: Boolean, completed: Int, total: Int)
+    }
+
+    companion object {
+        @Volatile
+        var instance: AutoClickAccessibilityService? = null
+            private set
+
+        var statusListener: StatusListener? = null
+    }
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Gesture-only automation; no event snooping needed.
+    }
+
+    override fun onInterrupt() {
+        stopClicking()
+    }
+
+    override fun onDestroy() {
+        stopClicking()
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    fun isClicking(): Boolean = isRunning
+
+    fun startClicking() {
+        val cfg = AutoClickConfig.current
+        if (cfg.points.isEmpty()) return
+
+        stopClicking()
+        isRunning = true
+        completedCycles = 0
+        notifyListener()
+
+        val initialWait = cfg.startDelayMs + cfg.offsetAfterQrMs
+        handler.postDelayed({ runCycle() }, initialWait)
+    }
+
+    fun stopClicking() {
+        isRunning = false
+        handler.removeCallbacksAndMessages(null)
+        notifyListener()
+    }
+
+    private fun runCycle() {
+        if (!isRunning) return
+        val cfg = AutoClickConfig.current
+        if (completedCycles >= cfg.totalCycles) {
+            stopClicking()
+            return
+        }
+
+        val cycleStartMs = System.currentTimeMillis()
+        executePointSequence(cfg, 0, cycleStartMs)
+    }
+
+    private fun executePointSequence(
+        cfg: AutoClickConfig,
+        pointIdx: Int,
+        cycleStartMs: Long
+    ) {
+        if (!isRunning) return
+        if (pointIdx >= cfg.points.size) {
+            completedCycles++
+            notifyListener()
+            if (completedCycles >= cfg.totalCycles) {
+                stopClicking()
+                return
+            }
+            val elapsed = System.currentTimeMillis() - cycleStartMs
+            val waitRemaining = (cfg.intervalMs - elapsed).coerceAtLeast(50L)
+            handler.postDelayed({ runCycle() }, waitRemaining)
+            return
+        }
+
+        val pt = cfg.points[pointIdx]
+        val jitter = cfg.randomJitterPx
+        val dx = if (jitter > 0) Random.nextInt(-jitter, jitter + 1) else 0
+        val dy = if (jitter > 0) Random.nextInt(-jitter, jitter + 1) else 0
+        val targetX = (pt.x + dx).coerceAtLeast(1f)
+        val targetY = (pt.y + dy).coerceAtLeast(1f)
+
+        performTap(targetX, targetY, pt.holdMs) {
+            if (!isRunning) return@performTap
+            handler.postDelayed(
+                { executePointSequence(cfg, pointIdx + 1, cycleStartMs) },
+                pt.afterDelayMs
+            )
+        }
+    }
+
+    private fun performTap(x: Float, y: Float, holdMs: Long, onDone: () -> Unit) {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, holdMs.coerceAtLeast(25L))
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val dispatched = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    onDone()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onDone()
+                }
+            },
+            null
+        )
+
+        if (!dispatched) {
+            onDone()
+        }
+    }
+
+    private fun notifyListener() {
+        val total = AutoClickConfig.current.totalCycles
+        handler.post {
+            statusListener?.onProgress(isRunning, completedCycles, total)
+        }
+    }
+}
