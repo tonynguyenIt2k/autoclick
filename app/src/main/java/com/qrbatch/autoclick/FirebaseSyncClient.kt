@@ -3,6 +3,7 @@ package com.qrbatch.autoclick
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -254,6 +255,105 @@ object FirebaseSyncClient {
                 changed = false,
                 message = "Lỗi kết nối mạng: $errMsg"
             )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun approveWebQrLogin(
+        context: Context,
+        sessionId: String,
+        accountLabel: String,
+        apkRepo: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx)
+        if (!QrAuthHelper.isValidChannelId(channelId)) {
+            mainHandler.post {
+                onResult(false, "App điện thoại chưa có Mã kênh đồng bộ hợp lệ.")
+            }
+            return
+        }
+
+        executor.execute {
+            val res = performApproveWebQrLogin(
+                sessionId = sessionId.trim(),
+                channelId = channelId,
+                accountLabel = accountLabel.trim().ifBlank { "QRBatch Mobile" }.take(80),
+                apkRepo = apkRepo.trim().take(120)
+            )
+            mainHandler.post { onResult(res.first, res.second) }
+        }
+    }
+
+    private fun performApproveWebQrLogin(
+        sessionId: String,
+        channelId: String,
+        accountLabel: String,
+        apkRepo: String
+    ): Pair<Boolean, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+
+            val fieldsObj = JSONObject().apply {
+                put("channelId", JSONObject().put("stringValue", channelId))
+                put("accountLabel", JSONObject().put("stringValue", accountLabel))
+                put("apkRepo", JSONObject().put("stringValue", apkRepo))
+                put("status", JSONObject().put("stringValue", "approved"))
+            }
+
+            val updateObj = JSONObject().apply {
+                put(
+                    "name",
+                    "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/qrLoginSessions/$sessionId"
+                )
+                put("fields", fieldsObj)
+            }
+
+            val transformObj = JSONObject().apply {
+                put("fieldPath", "createdAt")
+                put("setToServerValue", "REQUEST_TIME")
+            }
+
+            val writeObj = JSONObject().apply {
+                put("update", updateObj)
+                put("updateTransforms", JSONArray().put(transformObj))
+                put("currentDocument", JSONObject().put("exists", false))
+            }
+
+            val bodyStr = JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
+            val bodyBytes = bodyStr.toByteArray(Charsets.UTF_8)
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+
+            val code = conn.responseCode
+            if (code in 200..299) {
+                Pair(true, "Đã xác nhận đăng nhập trên Web QRBatch thành công!")
+            } else if (code == 400 || code == 409) {
+                Pair(false, "Mã QR trên Web đã được sử dụng hoặc hết hạn. Hãy làm mới mã QR trên Web.")
+            } else if (code == 403) {
+                Pair(false, "Kênh đồng bộ chưa tồn tại trên Firebase. Hãy đảm bảo tài khoản gốc đã đồng bộ dữ liệu.")
+            } else {
+                Pair(false, "Không thể xác nhận đăng nhập Web (HTTP $code).")
+            }
+        } catch (e: Exception) {
+            val errMsg = e.message ?: "Không xác định"
+            Pair(false, "Lỗi kết nối mạng: $errMsg")
         } finally {
             conn?.disconnect()
         }

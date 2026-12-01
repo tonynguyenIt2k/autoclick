@@ -20,12 +20,16 @@ import android.view.Gravity
 import android.view.View
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowInsetsControllerCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : AppCompatActivity() {
 
@@ -165,6 +169,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pointsCountNumber: TextView
 
     private lateinit var firebaseStatusText: TextView
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var mainDashboardContainer: LinearLayout
+    private var welcomeOverlay: LinearLayout? = null
+    private lateinit var qrAccountStatusText: TextView
+    private lateinit var scanQrLoginBtn: TextView
+    private lateinit var showWebQrBtn: TextView
+    private lateinit var logoutQrBtn: TextView
     private lateinit var launchBtn: TextView
 
     private lateinit var updateBannerCard: LinearLayout
@@ -190,6 +201,51 @@ class MainActivity : AppCompatActivity() {
     private var isDownloadingUpdate = false
     private var promptedVersionName: String = ""
 
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val raw = result.contents?.trim().orEmpty()
+        if (raw.isEmpty()) return@registerForActivityResult
+
+        // 1. Check if this is a Web Login QR (qrbatch://weblogin?s=qrs_...)
+        val webSessionId = QrAuthHelper.parseWebLoginSessionId(raw)
+        if (webSessionId != null) {
+            if (!QrAuthHelper.isLoggedIn(this)) {
+                AlertDialog.Builder(this)
+                    .setTitle("App điện thoại chưa đăng nhập")
+                    .setMessage(
+                        "Để quét mã QR đăng nhập cho Web, ứng dụng trên điện thoại cần đăng nhập trước. " +
+                            "Hãy đăng nhập Google trên Web 1 lần rồi quét mã QR ghép nối điện thoại."
+                    )
+                    .setPositiveButton("Đã hiểu", null)
+                    .show()
+                return@registerForActivityResult
+            }
+            promptConfirmWebQrLogin(webSessionId)
+            return@registerForActivityResult
+        }
+
+        // 2. Otherwise parse as Mobile Pairing QR (qrbatch://pair?c=...)
+        val parsed = QrAuthHelper.parseQrPayload(raw)
+        if (parsed == null) {
+            Toast.makeText(
+                this,
+                "Mã QR không phải mã đăng nhập QRBatch. Hãy mở mục Đăng nhập QR trên web QRBatch.",
+                Toast.LENGTH_LONG
+            ).show()
+            return@registerForActivityResult
+        }
+
+        QrAuthHelper.saveAccount(this, parsed)
+        channelInput.setText(parsed.channelId)
+        refreshQrAccountUi()
+        dismissWelcomeScreen()
+        Toast.makeText(
+            this,
+            "Đăng nhập QR thành công! Đang đồng bộ dữ liệu...",
+            Toast.LENGTH_SHORT
+        ).show()
+        triggerFirebaseSync(forceApply = true, showToast = true)
+    }
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (FirebaseSyncClient.isAutoSyncEnabled(this@MainActivity)) {
@@ -213,10 +269,19 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = !isDarkTheme
         }
 
+        rootFrame = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor(pal.bg))
+        }
+
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor(pal.bg))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
         }
+        mainDashboardContainer = rootLayout
 
         val scrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -655,28 +720,87 @@ class MainActivity : AppCompatActivity() {
         content.addView(timingCard)
 
         // ============================================================
-        // CARD 3: FAST SYNC (Firebase Auto-Sync + JSON Paste Fallback)
+        // CARD 3: QR LOGIN & FAST SYNC (Camera QR Scan + Firebase + JSON)
         // ============================================================
         val syncCard = makeCardContainer()
 
         syncCard.addView(TextView(this).apply {
-            text = "3. Đồng bộ nhanh từ Web QRBatch"
+            text = "3. Đăng nhập QR & Đồng bộ Web"
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(pal.textPrimary))
             setPadding(0, 0, 0, dp(4f))
         })
 
+        qrAccountStatusText = TextView(this).apply {
+            text = "Chưa đăng nhập QR — bấm nút dưới để quét mã trên web QRBatch"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.summaryAccent))
+            setPadding(0, 0, 0, dp(8f))
+        }
+        syncCard.addView(qrAccountStatusText)
+
+        val qrActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10f) }
+        }
+
+        scanQrLoginBtn = TextView(this).apply {
+            text = "Quét QR đăng nhập Web"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1D4ED8"))
+            ).apply { cornerRadius = dp(12f).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1.3f)
+            setOnClickListener { launchQrLoginScanner() }
+        }
+
+        showWebQrBtn = makeSecondaryButton("Mã QR máy này") {
+            showMobileQrForWebDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(44f), 0.9f).apply {
+                leftMargin = dp(8f)
+            }
+        }
+
+        qrActionRow.addView(scanQrLoginBtn)
+        qrActionRow.addView(showWebQrBtn)
+        syncCard.addView(qrActionRow)
+
+        logoutQrBtn = TextView(this).apply {
+            text = "Đăng xuất phiên QR hiện tại"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F87171"))
+            setPadding(0, 0, 0, dp(8f))
+            visibility = View.GONE
+            setOnClickListener {
+                QrAuthHelper.clearAccount(this@MainActivity)
+                channelInput.setText("")
+                refreshQrAccountUi()
+                Toast.makeText(this@MainActivity, "Đã đăng xuất phiên QR.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        syncCard.addView(logoutQrBtn)
+
         firebaseStatusText = TextView(this).apply {
             text = "Đang chờ đồng bộ từ Firebase..."
             textSize = 12f
             setTextColor(Color.parseColor(pal.textSecondary))
-            setPadding(0, 0, 0, dp(10f))
+            setPadding(0, 0, 0, dp(8f))
         }
         syncCard.addView(firebaseStatusText)
 
         syncCard.addView(TextView(this).apply {
-            text = "Mã kênh đồng bộ Firebase"
+            text = "Mã kênh đồng bộ Firebase (tự điền sau khi quét QR)"
             textSize = 11.5f
             setTextColor(Color.parseColor(pal.textSecondary))
             setPadding(0, 0, 0, dp(5f))
@@ -861,18 +985,26 @@ class MainActivity : AppCompatActivity() {
 
         rootLayout.addView(scrollView)
         rootLayout.addView(bottomBar)
-        setContentView(rootLayout)
+        rootFrame.addView(rootLayout)
+        setContentView(rootFrame)
 
         updateSummaryPreview()
         refreshPermissionBadges()
         refreshOverlayButtonState()
+        refreshQrAccountUi()
         checkAppUpdate(manual = false)
+
+        val hasSeenWelcome = uiPrefs.getBoolean("has_seen_welcome", false)
+        if (!hasSeenWelcome) {
+            showWelcomeScreen()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         refreshPermissionBadges()
         refreshOverlayButtonState()
+        refreshQrAccountUi()
         updateSummaryPreview()
         pollHandler.removeCallbacks(pollRunnable)
         if (FirebaseSyncClient.isAutoSyncEnabled(this)) {
@@ -886,16 +1018,338 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    private fun launchQrLoginScanner() {
+        val options = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Quét mã QR trên màn hình Web QRBatch để đăng nhập")
+            setBeepEnabled(true)
+            setOrientationLocked(true)
+        }
+        qrScanLauncher.launch(options)
+    }
+
+    private fun promptConfirmWebQrLogin(sessionId: String) {
+        val label = QrAuthHelper.getAccountLabel(this).ifBlank { "QRBatch Mobile" }
+        val channel = FirebaseSyncClient.getChannelId(this)
+        val repo = AppUpdater.getGithubRepo(this)
+
+        AlertDialog.Builder(this)
+            .setTitle("Xác nhận đăng nhập Web?")
+            .setMessage(
+                "Cho phép trình duyệt máy tính đăng nhập vào phiên QRBatch của bạn?\n\n" +
+                    "Tài khoản: $label\n" +
+                    "Kênh: $channel"
+            )
+            .setPositiveButton("Xác nhận đăng nhập") { _, _ ->
+                firebaseStatusText.text = "Đang xác nhận đăng nhập cho trình duyệt Web..."
+                FirebaseSyncClient.approveWebQrLogin(
+                    context = this,
+                    sessionId = sessionId,
+                    accountLabel = label,
+                    apkRepo = repo
+                ) { success, msg ->
+                    firebaseStatusText.text = msg
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("Hủy", null)
+            .show()
+    }
+
+    private fun showMobileQrForWebDialog() {
+        val pairUri = QrAuthHelper.buildPairUri(this)
+        if (pairUri.isBlank()) {
+            Toast.makeText(
+                this,
+                "Bạn chưa đăng nhập phiên QR. Hãy bấm “Quét QR đăng nhập” trước.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        val bmp = QrAuthHelper.generateQrBitmap(pairUri, dp(230f))
+        if (bmp == null) {
+            Toast.makeText(this, "Không thể tạo ảnh mã QR.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20f), dp(18f), dp(20f), dp(10f))
+        }
+        val qrWrap = FrameLayout(this).apply {
+            background = makeRoundedBg("#FFFFFF", 14f, "#E2E8F0")
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+        }
+        qrWrap.addView(ImageView(this).apply {
+            setImageBitmap(bmp)
+            layoutParams = FrameLayout.LayoutParams(dp(220f), dp(220f))
+        })
+        box.addView(qrWrap)
+        box.addView(TextView(this).apply {
+            text = "Dùng mã này để chia sẻ phiên sang điện thoại khác (hoặc dùng nút Quét QR đăng nhập Web để quét mã trên máy tính)."
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12f), 0, 0)
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("Mã QR tài khoản máy này")
+            .setView(box)
+            .setPositiveButton("Đóng", null)
+            .show()
+    }
+
+    private fun refreshQrAccountUi() {
+        val loggedIn = QrAuthHelper.isLoggedIn(this)
+        val label = QrAuthHelper.getAccountLabel(this)
+        if (loggedIn && label.isNotBlank()) {
+            qrAccountStatusText.text = "Đã đăng nhập: $label — sẵn sàng quét QR đăng nhập cho Web"
+            qrAccountStatusText.setTextColor(Color.parseColor(pal.syncOkText))
+            scanQrLoginBtn.text = "Quét QR đăng nhập Web"
+            showWebQrBtn.alpha = 1f
+            logoutQrBtn.visibility = View.VISIBLE
+        } else {
+            qrAccountStatusText.text = "Chưa đăng nhập — quét mã QR ghép nối từ Web để bắt đầu"
+            qrAccountStatusText.setTextColor(Color.parseColor(pal.summaryAccent))
+            scanQrLoginBtn.text = "Quét QR đăng nhập"
+            showWebQrBtn.alpha = 0.6f
+            logoutQrBtn.visibility = View.GONE
+        }
+    }
+
+    private fun showWelcomeScreen() {
+        welcomeOverlay?.let { rootFrame.removeView(it) }
+
+        class Slide(val step: String, val icon: String, val title: String, val desc: String)
+        val slides = listOf(
+            Slide(
+                step = "01 / 04",
+                icon = "⚡",
+                title = "Chào mừng đến với\nQRBatch Auto Click",
+                desc = "Tự động chạm đồng bộ theo nhịp chạy mã QR và số lượng sản phẩm từ hệ thống web QRBatch, giúp kiểm kho và nhập hàng nhanh gấp nhiều lần."
+            ),
+            Slide(
+                step = "02 / 04",
+                icon = "⊞",
+                title = "Quét QR trên App để\nĐăng nhập Web ngay",
+                desc = "Khi app điện thoại đã đăng nhập, bạn chỉ cần mở camera quét mã QR hiển thị trên trình duyệt Web và bấm Xác nhận — Web tự động đăng nhập tức thì."
+            ),
+            Slide(
+                step = "03 / 04",
+                icon = "◎",
+                title = "Bảng nổi HUD &\nBong bóng thông minh",
+                desc = "Đặt nhiều điểm chạm trực tiếp lên màn hình, điều chỉnh chu kỳ theo mili-giây và thu gọn thanh điều khiển thành bong bóng nổi ⚡ gọn gàng."
+            ),
+            Slide(
+                step = "04 / 04",
+                icon = "↻",
+                title = "Đồng bộ Firebase &\nTự động cập nhật APK",
+                desc = "Mọi thay đổi bảng Excel trên máy tính được đồng bộ thời gian thực về điện thoại, kèm thông báo tải và cài đặt phiên bản mới ngay trong app."
+            )
+        )
+
+        var currentIdx = 0
+
+        val overlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(pal.bg))
+            setPadding(dp(22f), dp(22f), dp(22f), dp(24f))
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        // Top Skip Bar
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val stepLabel = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.parseColor(pal.summaryAccent))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val skipBtn = TextView(this).apply {
+            text = "Bỏ qua"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.textSecondary))
+            setPadding(dp(10f), dp(6f), dp(4f), dp(6f))
+            setOnClickListener { dismissWelcomeScreen() }
+        }
+        topBar.addView(stepLabel)
+        topBar.addView(skipBtn)
+        overlay.addView(topBar)
+
+        // Center Feature Card
+        val centerArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        val iconCircle = TextView(this).apply {
+            textSize = 36f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.BL_TR,
+                intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#4F46E5"))
+            ).apply {
+                shape = GradientDrawable.OVAL
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(84f), dp(84f)).apply {
+                bottomMargin = dp(24f)
+            }
+        }
+
+        val slideTitle = TextView(this).apply {
+            textSize = 24f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(pal.textPrimary))
+            setLineSpacing(dp(4f).toFloat(), 1f)
+        }
+
+        val slideDesc = TextView(this).apply {
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(pal.textSecondary))
+            setLineSpacing(dp(5f).toFloat(), 1f)
+            setPadding(dp(8f), dp(14f), dp(8f), 0)
+        }
+
+        val dotsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(28f) }
+        }
+        val dotViews = List(slides.size) {
+            View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(8f), dp(8f)).apply {
+                    leftMargin = dp(4f)
+                    rightMargin = dp(4f)
+                }
+            }.also { dotsRow.addView(it) }
+        }
+
+        centerArea.addView(iconCircle)
+        centerArea.addView(slideTitle)
+        centerArea.addView(slideDesc)
+        centerArea.addView(dotsRow)
+        overlay.addView(centerArea)
+
+        // Bottom Controls
+        val bottomArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val primaryCta = TextView(this).apply {
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            minimumHeight = dp(50f)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1D4ED8"))
+            ).apply { cornerRadius = dp(14f).toFloat() }
+            setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
+        }
+
+        val secondaryCta = makeSecondaryButton("Vào ứng dụng chính") {
+            dismissWelcomeScreen()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46f)
+            ).apply { topMargin = dp(10f) }
+        }
+
+        fun renderSlide() {
+            val s = slides[currentIdx]
+            stepLabel.text = s.step
+            iconCircle.text = s.icon
+            slideTitle.text = s.title
+            slideDesc.text = s.desc
+
+            dotViews.forEachIndexed { idx, v ->
+                val active = idx == currentIdx
+                v.layoutParams = LinearLayout.LayoutParams(
+                    dp(if (active) 24f else 8f),
+                    dp(8f)
+                ).apply {
+                    leftMargin = dp(4f)
+                    rightMargin = dp(4f)
+                }
+                v.background = makeRoundedBg(
+                    if (active) "#2563EB" else pal.cardBorder,
+                    99f
+                )
+            }
+
+            if (currentIdx < slides.lastIndex) {
+                primaryCta.text = "Tiếp theo →"
+                primaryCta.setOnClickListener {
+                    currentIdx++
+                    renderSlide()
+                }
+                secondaryCta.visibility = View.GONE
+            } else {
+                primaryCta.text = "Quét mã QR để đăng nhập ngay"
+                primaryCta.setOnClickListener {
+                    dismissWelcomeScreen()
+                    launchQrLoginScanner()
+                }
+                secondaryCta.visibility = View.VISIBLE
+            }
+        }
+
+        bottomArea.addView(primaryCta)
+        bottomArea.addView(secondaryCta)
+        overlay.addView(bottomArea)
+
+        renderSlide()
+        welcomeOverlay = overlay
+        rootFrame.addView(overlay)
+    }
+
+    private fun dismissWelcomeScreen() {
+        getSharedPreferences("qrbatch_ui_prefs", MODE_PRIVATE)
+            .edit()
+            .putBoolean("has_seen_welcome", true)
+            .apply()
+        welcomeOverlay?.let {
+            rootFrame.removeView(it)
+            welcomeOverlay = null
+        }
+    }
+
     private fun showHelpDialog() {
         AlertDialog.Builder(this)
             .setTitle("Hướng dẫn nhanh QRBatch")
             .setMessage(
                 "1. Bật quyền Hiển thị trên ứng dụng khác và Dịch vụ Trợ năng.\n\n" +
-                    "2. Đăng nhập Google trên web QRBatch và nhập Mã kênh đồng bộ vào mục 3 để app tự động cập nhật nhịp chạy & số lượng mã.\n\n" +
+                    "2. Bấm “Quét QR đăng nhập” rồi đưa camera vào mã QR trên web QRBatch để kết nối & đồng bộ Firebase tức thì không cần mật khẩu.\n\n" +
                     "3. Bấm “Bật bảng điều khiển nổi”, kéo chấm xanh vào nút cần bấm rồi nhấn ▶ Chạy. Bấm “Ẩn” trên thanh nổi để thu gọn thành bong bóng."
             )
             .setPositiveButton("Đã hiểu", null)
-            .setNeutralButton("Mở Thông tin ứng dụng") { _, _ ->
+            .setNegativeButton("Xem lại giới thiệu") { _, _ ->
+                showWelcomeScreen()
+            }
+            .setNeutralButton("Thông tin ứng dụng") { _, _ ->
                 startActivity(
                     Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
