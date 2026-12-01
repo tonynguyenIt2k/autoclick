@@ -19,9 +19,11 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.abs
 
 class FloatingControlService : Service(), AutoClickAccessibilityService.StatusListener {
 
@@ -33,10 +35,14 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
 
     private lateinit var windowManager: WindowManager
     private var controlBar: LinearLayout? = null
+    private var controlBarParams: WindowManager.LayoutParams? = null
+    private var floatingBubble: FrameLayout? = null
+    private var floatingBubbleParams: WindowManager.LayoutParams? = null
     private var statusText: TextView? = null
+    private var statusDot: View? = null
+    private var bubbleCounterBadge: TextView? = null
     private var playPauseBtn: TextView? = null
-    private var toggleVisBtn: TextView? = null
-    private var markersVisible = true
+    private var isMinimized = false
 
     private data class MarkerEntry(
         val view: TargetMarkerView,
@@ -53,6 +59,7 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         startForegroundNotification()
         rebuildMarkers()
         createControlBar()
+        createFloatingBubble()
         AutoClickAccessibilityService.statusListener = this
     }
 
@@ -63,17 +70,21 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         AutoClickAccessibilityService.instance?.stopClicking()
         AutoClickAccessibilityService.statusListener = null
         controlBar?.let { runCatching { windowManager.removeView(it) } }
+        floatingBubble?.let { runCatching { windowManager.removeView(it) } }
         clearMarkers()
         super.onDestroy()
     }
 
     override fun onProgress(running: Boolean, completed: Int, total: Int) {
-        statusText?.text = "$completed/$total"
+        val label = "$completed/$total"
+        statusText?.text = label
+        bubbleCounterBadge?.text = label
+        statusDot?.background = makeCircleBg(if (running) "#10B981" else "#64748B")
         playPauseBtn?.apply {
-            text = if (running) "Dừng" else "Chạy"
+            text = if (running) "❚❚ Dừng" else "▶ Chạy"
             background = makeRoundedBg(
                 colorHex = if (running) "#D97706" else "#2563EB",
-                radiusDp = 10f
+                radiusDp = 11f
             )
         }
         setMarkersClickThrough(running)
@@ -111,7 +122,7 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         }
         val notification = builder
             .setContentTitle("QRBatch Auto Click đang bật")
-            .setContentText("Kéo tâm ngắm tới nút cần chạm rồi nhấn Chạy.")
+            .setContentText("Kéo điểm chạm tới vị trí cần bấm rồi nhấn Chạy.")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -130,13 +141,24 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
     private fun makeRoundedBg(
         colorHex: String,
         radiusDp: Float,
-        strokeHex: String? = null
+        strokeHex: String? = null,
+        strokeWidthDp: Float = 1f
     ): GradientDrawable {
         return GradientDrawable().apply {
             setColor(Color.parseColor(colorHex))
             cornerRadius = radiusDp * resources.displayMetrics.density
             if (strokeHex != null) {
-                setStroke(dp(1f).coerceAtLeast(1), Color.parseColor(strokeHex))
+                setStroke(dp(strokeWidthDp).coerceAtLeast(1), Color.parseColor(strokeHex))
+            }
+        }
+    }
+
+    private fun makeCircleBg(colorHex: String, strokeHex: String? = null, strokeWidthDp: Float = 1.5f): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(colorHex))
+            if (strokeHex != null) {
+                setStroke(dp(strokeWidthDp).coerceAtLeast(1), Color.parseColor(strokeHex))
             }
         }
     }
@@ -145,6 +167,8 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         label: String,
         bgHex: String,
         textHex: String = "#FFFFFF",
+        minWidthDp: Float = 32f,
+        horizontalPadDp: Float = 9f,
         onClick: () -> Unit
     ): TextView {
         return TextView(this).apply {
@@ -153,8 +177,10 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(textHex))
             gravity = Gravity.CENTER
-            background = makeRoundedBg(bgHex, 10f)
-            setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
+            minWidth = dp(minWidthDp)
+            minimumHeight = dp(32f)
+            background = makeRoundedBg(bgHex, 11f)
+            setPadding(dp(horizontalPadDp), dp(6f), dp(horizontalPadDp), dp(6f))
             val lp = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -170,8 +196,8 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10f), dp(7f), dp(8f), dp(7f))
-            elevation = dp(8f).toFloat()
+            setPadding(dp(9f), dp(7f), dp(8f), dp(7f))
+            elevation = dp(10f).toFloat()
             background = makeRoundedBg("#F20F172A", 16f, "#334155")
         }
 
@@ -179,19 +205,27 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
             text = "⋮⋮"
             textSize = 14f
             setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(dp(2f), 0, dp(8f), 0)
+            setPadding(dp(2f), 0, dp(6f), 0)
         }
+
+        val dot = View(this).apply {
+            background = makeCircleBg("#10B981")
+            layoutParams = LinearLayout.LayoutParams(dp(7f), dp(7f)).apply {
+                rightMargin = dp(5f)
+            }
+        }
+        statusDot = dot
 
         val status = TextView(this).apply {
             text = "0/${AutoClickConfig.current.totalCycles}"
-            textSize = 12.5f
-            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(Color.parseColor("#F8FAFC"))
-            setPadding(0, 0, dp(6f), 0)
+            setPadding(0, 0, dp(4f), 0)
         }
         statusText = status
 
-        val toggleBtn = makeDockButton("Chạy", "#2563EB") {
+        val toggleBtn = makeDockButton("▶ Chạy", "#2563EB", "#FFFFFF", minWidthDp = 64f, horizontalPadDp = 11f) {
             val svc = AutoClickAccessibilityService.instance
             if (svc == null) {
                 Toast.makeText(
@@ -210,7 +244,28 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         }
         playPauseBtn = toggleBtn
 
-        val addBtn = makeDockButton("+", "#1E293B", "#E2E8F0") {
+        val syncBtn = makeDockButton("↻", "#1E293B", "#93C5FD", minWidthDp = 30f, horizontalPadDp = 7f) {
+            if (AutoClickAccessibilityService.instance?.isClicking() == true) return@makeDockButton
+            FirebaseSyncClient.fetchLatest(this@FloatingControlService, forceApply = true) { res ->
+                if (res.success) {
+                    val label = "0/${AutoClickConfig.current.totalCycles}"
+                    statusText?.text = label
+                    bubbleCounterBadge?.text = label
+                    if (!FirebaseSyncClient.isKeepLocalPoints(this@FloatingControlService)) {
+                        rebuildMarkers()
+                    }
+                    Toast.makeText(
+                        this@FloatingControlService,
+                        "Đã lấy Firebase: ${AutoClickConfig.current.intervalMs}ms · ${AutoClickConfig.current.totalCycles} lượt",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(this@FloatingControlService, res.message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        val addBtn = makeDockButton("+", "#334155", "#E2E8F0", minWidthDp = 30f, horizontalPadDp = 7f) {
             if (AutoClickAccessibilityService.instance?.isClicking() == true) return@makeDockButton
             val metrics = resources.displayMetrics
             val idx = AutoClickConfig.current.points.size + 1
@@ -224,7 +279,7 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
             rebuildMarkers()
         }
 
-        val removeBtn = makeDockButton("−", "#1E293B", "#E2E8F0") {
+        val removeBtn = makeDockButton("−", "#334155", "#E2E8F0", minWidthDp = 30f, horizontalPadDp = 7f) {
             if (AutoClickAccessibilityService.instance?.isClicking() == true) return@makeDockButton
             if (AutoClickConfig.current.points.size > 1) {
                 AutoClickConfig.current.points.removeAt(AutoClickConfig.current.points.lastIndex)
@@ -232,22 +287,19 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
             }
         }
 
-        val hideBtn = makeDockButton("Ẩn", "#1E293B", "#CBD5E1") {
-            markersVisible = !markersVisible
-            toggleVisBtn?.text = if (markersVisible) "Ẩn" else "Hiện"
-            markers.forEach { entry ->
-                entry.view.visibility = if (markersVisible) View.VISIBLE else View.GONE
-            }
+        val hideBtn = makeDockButton("Ẩn", "#334155", "#CBD5E1", minWidthDp = 34f, horizontalPadDp = 8f) {
+            setMinimizedState(true)
         }
-        toggleVisBtn = hideBtn
 
-        val closeBtn = makeDockButton("✕", "#334155", "#F8FAFC") {
+        val closeBtn = makeDockButton("✕", "#1E293B", "#F87171", minWidthDp = 30f, horizontalPadDp = 7f) {
             stopSelf()
         }
 
         container.addView(grip)
+        container.addView(dot)
         container.addView(status)
         container.addView(toggleBtn)
+        container.addView(syncBtn)
         container.addView(addBtn)
         container.addView(removeBtn)
         container.addView(hideBtn)
@@ -261,13 +313,99 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(16f)
-            y = dp(110f)
+            x = dp(10f)
+            y = dp(96f)
         }
 
         attachDragListener(container, params)
         windowManager.addView(container, params)
         controlBar = container
+        controlBarParams = params
+    }
+
+    private fun createFloatingBubble() {
+        val wrapper = FrameLayout(this).apply {
+            visibility = View.GONE
+            setPadding(dp(4f), dp(4f), dp(4f), dp(4f))
+        }
+
+        val circleSize = dp(52f)
+        val circleBg = GradientDrawable(
+            GradientDrawable.Orientation.BL_TR,
+            intArrayOf(Color.parseColor("#1D4ED8"), Color.parseColor("#6366F1"))
+        ).apply {
+            shape = GradientDrawable.OVAL
+            setStroke(dp(2f), Color.parseColor("#80FFFFFF"))
+        }
+
+        val iconView = TextView(this).apply {
+            text = "⚡"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = circleBg
+            elevation = dp(8f).toFloat()
+            layoutParams = FrameLayout.LayoutParams(circleSize, circleSize).apply {
+                gravity = Gravity.CENTER
+                topMargin = dp(4f)
+                rightMargin = dp(4f)
+            }
+        }
+
+        val badge = TextView(this).apply {
+            text = "0/${AutoClickConfig.current.totalCycles}"
+            textSize = 9.5f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = makeRoundedBg("#10B981", 10f, "#0F172A", 1.5f)
+            setPadding(dp(5f), dp(1.5f), dp(5f), dp(1.5f))
+            elevation = dp(10f).toFloat()
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.END
+            }
+        }
+        bubbleCounterBadge = badge
+
+        wrapper.addView(iconView)
+        wrapper.addView(badge)
+
+        val metrics = resources.displayMetrics
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (metrics.widthPixels - dp(72f)).coerceAtLeast(dp(12f))
+            y = dp(120f)
+        }
+
+        attachDragListener(
+            view = wrapper,
+            params = params,
+            onClick = { setMinimizedState(false) }
+        )
+        windowManager.addView(wrapper, params)
+        floatingBubble = wrapper
+        floatingBubbleParams = params
+    }
+
+    private fun setMinimizedState(minimized: Boolean) {
+        isMinimized = minimized
+        controlBar?.visibility = if (minimized) View.GONE else View.VISIBLE
+        floatingBubble?.visibility = if (minimized) View.VISIBLE else View.GONE
+        if (minimized) {
+            Toast.makeText(
+                this,
+                "Đã thu nhỏ HUD thành bong bóng nổi — chạm bong bóng để mở lại.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun clearMarkers() {
@@ -277,12 +415,11 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
 
     private fun rebuildMarkers() {
         clearMarkers()
-        val sizePx = dp(46f)
+        val sizePx = dp(48f)
         val isRunningNow = AutoClickAccessibilityService.instance?.isClicking() == true
 
         AutoClickConfig.current.points.forEachIndexed { idx, point ->
             val marker = TargetMarkerView(this, idx + 1).apply {
-                visibility = if (markersVisible) View.VISIBLE else View.GONE
                 alpha = if (isRunningNow) 0.45f else 1f
             }
 
@@ -303,12 +440,12 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
                 y = (point.y - sizePx / 2f).toInt().coerceAtLeast(0)
             }
 
-            attachDragListener(marker, params) {
+            attachDragListener(marker, params, onMoved = {
                 val loc = IntArray(2)
                 marker.getLocationOnScreen(loc)
                 point.x = loc[0] + sizePx / 2f
                 point.y = loc[1] + sizePx / 2f
-            }
+            })
 
             windowManager.addView(marker, params)
             markers.add(MarkerEntry(marker, params, point))
@@ -316,7 +453,7 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
     }
 
     private fun syncMarkerCoordinates() {
-        val sizePx = dp(46f)
+        val sizePx = dp(48f)
         markers.forEach { entry ->
             val loc = IntArray(2)
             entry.view.getLocationOnScreen(loc)
@@ -330,12 +467,15 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
     private fun attachDragListener(
         view: View,
         params: WindowManager.LayoutParams,
-        onMoved: (() -> Unit)? = null
+        onMoved: (() -> Unit)? = null,
+        onClick: (() -> Unit)? = null
     ) {
         var initialX = 0
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
+        var moved = false
+        val slop = dp(6f)
 
         view.setOnTouchListener { _, event ->
             when (event.action) {
@@ -344,13 +484,25 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
                     initialY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - touchX).toInt()
-                    params.y = initialY + (event.rawY - touchY).toInt()
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (abs(dx) > slop || abs(dy) > slop) {
+                        moved = true
+                    }
+                    params.x = initialX + dx
+                    params.y = initialY + dy
                     windowManager.updateViewLayout(view, params)
                     onMoved?.invoke()
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved && onClick != null) {
+                        onClick()
+                    }
                     true
                 }
                 else -> false
@@ -362,46 +514,37 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         context: Context,
         private val indexNum: Int
     ) : View(context) {
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#441D4ED8")
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#382563EB")
             style = Paint.Style.FILL
         }
-        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2563EB")
+        private val outerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CCFFFFFF")
             style = Paint.Style.STROKE
             strokeWidth = 2.5f * resources.displayMetrics.density
         }
-        private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * resources.displayMetrics.density
-        }
-        private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1D4ED8")
             style = Paint.Style.FILL
         }
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            textSize = 11f * resources.displayMetrics.density
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textSize = 12f * resources.displayMetrics.density
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val r = (minOf(width, height) / 2f) - ringPaint.strokeWidth
+            val outerR = (minOf(width, height) / 2f) - (2f * resources.displayMetrics.density)
+            val coreR = outerR * 0.68f
 
-            canvas.drawCircle(cx, cy, r, fillPaint)
-            canvas.drawCircle(cx, cy, r, ringPaint)
+            canvas.drawCircle(cx, cy, outerR, haloPaint)
+            canvas.drawCircle(cx, cy, coreR, corePaint)
+            canvas.drawCircle(cx, cy, coreR, outerRingPaint)
 
-            val arm = r * 0.45f
-            canvas.drawLine(cx - arm, cy, cx + arm, cy, crossPaint)
-            canvas.drawLine(cx, cy - arm, cx, cy + arm, crossPaint)
-
-            val badgeR = 10f * resources.displayMetrics.density
-            canvas.drawCircle(cx, cy, badgeR, badgePaint)
             val textY = cy - ((textPaint.descent() + textPaint.ascent()) / 2f)
             canvas.drawText(indexNum.toString(), cx, textY, textPaint)
         }

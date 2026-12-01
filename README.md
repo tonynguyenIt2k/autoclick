@@ -1,24 +1,13 @@
-# QRBatch Auto Click (Android APK)
+# QRBatch Auto Click v1.3.0 (Android APK · Firebase + Tự động cập nhật)
 
-Ứng dụng Android Auto Click không cần root (dùng AccessibilityService + Floating Overlay) được cấu hình sẵn theo nhịp chạy của web **QRBatch**:
-- Chu kỳ chạm: **1200 ms**
-- Tổng lượt chạm: **15 lượt**
-- Độ trễ khởi động: **3000 ms**
-- Độ lệch sau khi đổi QR: **250 ms**
-- Số điểm chạm mỗi lượt: **1 điểm**
+Ứng dụng Android Auto Click không cần root (AccessibilityService + Floating Overlay + Firebase Firestore + Auto-Updater):
+- Phiên bản: **v1.3.0** (versionCode 4)
+- Chu kỳ chạm mặc định: **1200 ms** · Tổng lượt: **15**
+- Repo GitHub phát hành APK: `tonynguyenit2k/autoclick`
+- Mã kênh đồng bộ Firebase: `(nhập trong ứng dụng sau khi đăng nhập Google trên web)`
 
-## Cách 1: Tự động tạo file .APK miễn phí trên GitHub (không cần cài Android Studio)
-1. Giải nén file zip này và đẩy toàn bộ lên một repository mới trên GitHub.
-2. Mở tab **Actions** trên GitHub → chọn workflow **Build QRBatch AutoClick APK** → nhấn **Run workflow**.
-3. Sau khoảng 2 phút, tải Artifact **QRBatch-AutoClick-APK** về giải nén lấy file `app-debug.apk` cài lên điện thoại Android.
-
-## Cách 2: Biên dịch trực tiếp bằng Android Studio
-1. Mở thư mục này bằng **Android Studio (JDK 17)**.
-2. Chờ Gradle đồng bộ xong, vào menu **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-3. Lấy file APK tại `app/build/outputs/apk/debug/app-debug.apk`.
-
-## Hướng dẫn sử dụng cùng QRBatch
-1. Mở ứng dụng **QRBatch Auto Click** trên điện thoại Android.
-2. Bật **Quyền hiển thị trên ứng dụng khác** và **Dịch vụ Trợ năng (Accessibility)**.
-3. Nhấn **Bật bảng nổi Auto Click**, mở ứng dụng quét mã của bạn, kéo chấm tròn mục tiêu (#1, #2...) đặt đúng vị trí nút cần bấm.
-4. Nhấn **Chạy** trên điện thoại và **Chạy QR** trên web QRBatch.
+## Tự động build & phát hành link tải .APK trực tiếp
+1. Giải nén file zip này và đẩy lên repo GitHub **tonynguyenit2k/autoclick** (chế độ Public).
+2. GitHub Actions tự động biên dịch file `QRBatch-AutoClick.apk` và phát hành **GitHub Release `v1.3.0`**.
+3. Sau ~2 phút, bấm trực tiếp nút **Tải trực tiếp file .APK** ngay trên web QRBatch (không cần đăng nhập GitHub hay giải nén).
+4. Từ những bản sau, mỗi khi tăng `versionName` và đẩy lên GitHub, app đã cài trên điện thoại sẽ **tự động hiện thông báo cập nhật** và cho tải cài ngay trong app.

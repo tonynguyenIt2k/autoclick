@@ -1,0 +1,287 @@
+package com.qrbatch.autoclick
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+object AppUpdater {
+
+    const val CURRENT_VERSION_NAME = "1.3.0"
+    const val CURRENT_VERSION_CODE = 4
+    const val DEFAULT_GITHUB_REPO = "tonynguyenit2k/autoclick"
+
+    private const val PREFS_NAME = "qrbatch_updater_prefs"
+    private const val KEY_GITHUB_REPO = "github_repo"
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    data class UpdateInfo(
+        val hasUpdate: Boolean,
+        val latestVersion: String = CURRENT_VERSION_NAME,
+        val downloadUrl: String = "",
+        val releaseNotes: String = "",
+        val statusMessage: String = ""
+    )
+
+    fun getGithubRepo(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_GITHUB_REPO, DEFAULT_GITHUB_REPO).orEmpty().trim()
+        return if (saved.contains("/")) saved else DEFAULT_GITHUB_REPO
+    }
+
+    fun saveGithubRepo(context: Context, repo: String) {
+        val cleaned = repo.trim()
+        if (cleaned.contains("/")) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_GITHUB_REPO, cleaned)
+                .apply()
+        }
+    }
+
+    fun compareVersions(remote: String, current: String): Int {
+        val a = remote.trim().removePrefix("v").removePrefix("V").split(".")
+            .map { it.replace(Regex("[^0-9]"), "").toIntOrNull() ?: 0 }
+        val b = current.trim().removePrefix("v").removePrefix("V").split(".")
+            .map { it.replace(Regex("[^0-9]"), "").toIntOrNull() ?: 0 }
+        val maxLen = maxOf(a.size, b.size, 3)
+        for (i in 0 until maxLen) {
+            val va = a.getOrElse(i) { 0 }
+            val vb = b.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
+    fun checkForUpdate(
+        context: Context,
+        fbVersionName: String = "",
+        fbVersionCode: Int = 0,
+        fbDownloadUrl: String = "",
+        onResult: (UpdateInfo) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val repo = getGithubRepo(appCtx)
+
+        executor.execute {
+            var bestInfo: UpdateInfo? = null
+
+            // 1. Check Firebase-synced release info first if provided
+            if (fbDownloadUrl.startsWith("https://")) {
+                val fbNewer = (fbVersionCode > CURRENT_VERSION_CODE) ||
+                    (fbVersionName.isNotBlank() && compareVersions(fbVersionName, CURRENT_VERSION_NAME) > 0)
+                if (fbNewer) {
+                    bestInfo = UpdateInfo(
+                        hasUpdate = true,
+                        latestVersion = fbVersionName.ifBlank { "v$fbVersionCode" },
+                        downloadUrl = fbDownloadUrl,
+                        releaseNotes = "Phiên bản mới đã được phát hành cho QRBatch Auto Click.",
+                        statusMessage = "Có phiên bản mới ${fbVersionName.ifBlank { "v$fbVersionCode" }}"
+                    )
+                }
+            }
+
+            // 2. Check GitHub Releases latest API
+            val ghInfo = fetchGithubLatest(repo)
+            if (ghInfo != null && ghInfo.hasUpdate) {
+                if (bestInfo == null || compareVersions(ghInfo.latestVersion, bestInfo.latestVersion) >= 0) {
+                    bestInfo = ghInfo
+                }
+            } else if (bestInfo == null && ghInfo != null) {
+                bestInfo = ghInfo
+            }
+
+            val finalInfo = bestInfo ?: UpdateInfo(
+                hasUpdate = false,
+                latestVersion = CURRENT_VERSION_NAME,
+                statusMessage = "Bạn đang dùng bản mới nhất (v$CURRENT_VERSION_NAME)."
+            )
+            mainHandler.post { onResult(finalInfo) }
+        }
+    }
+
+    private fun fetchGithubLatest(repo: String): UpdateInfo? {
+        if (!repo.contains("/")) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("https://api.github.com/repos/$repo/releases/latest")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "QRBatchAutoClick/$CURRENT_VERSION_NAME")
+            }
+            if (conn.responseCode != 200) return null
+
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val tag = json.optString("tag_name", "").trim()
+            val cleanVer = tag.removePrefix("v").removePrefix("V")
+            val notes = json.optString("body", "").trim()
+            val assets = json.optJSONArray("assets")
+
+            var apkUrl = ""
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name", "")
+                    val dl = asset.optString("browser_download_url", "")
+                    if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
+                        apkUrl = dl
+                        break
+                    }
+                }
+            }
+
+            if (apkUrl.isEmpty()) return null
+
+            val isNewer = compareVersions(cleanVer, CURRENT_VERSION_NAME) > 0
+            UpdateInfo(
+                hasUpdate = isNewer,
+                latestVersion = cleanVer.ifBlank { CURRENT_VERSION_NAME },
+                downloadUrl = apkUrl,
+                releaseNotes = notes,
+                statusMessage = if (isNewer) {
+                    "Có phiên bản mới v$cleanVer (hiện tại v$CURRENT_VERSION_NAME)"
+                } else {
+                    "Bạn đang dùng bản mới nhất (v$CURRENT_VERSION_NAME)."
+                }
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun downloadAndInstallApk(
+        activity: Activity,
+        apkUrl: String,
+        onProgress: (Int) -> Unit,
+        onFinished: (Boolean, String) -> Unit
+    ) {
+        if (!apkUrl.startsWith("https://")) {
+            onFinished(false, "Liên kết APK không hợp lệ.")
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !activity.packageManager.canRequestPackageInstalls()
+        ) {
+            Toast.makeText(
+                activity,
+                "Hãy bật “Cho phép từ nguồn này” để cài bản cập nhật APK.",
+                Toast.LENGTH_LONG
+            ).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${activity.packageName}")
+            )
+            activity.startActivity(intent)
+            onFinished(false, "Cần cấp quyền cài đặt ứng dụng từ nguồn này rồi bấm cập nhật lại.")
+            return
+        }
+
+        executor.execute {
+            try {
+                val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
+                val outFile = File(updatesDir, "QRBatch-AutoClick-update.apk")
+                if (outFile.exists()) outFile.delete()
+
+                var currentUrl = apkUrl
+                var conn: HttpURLConnection? = null
+                var redirects = 0
+
+                while (redirects < 6) {
+                    conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = false
+                        connectTimeout = 10000
+                        readTimeout = 20000
+                        setRequestProperty("User-Agent", "QRBatchAutoClick/$CURRENT_VERSION_NAME")
+                    }
+                    val code = conn.responseCode
+                    if (code in 301..303 || code == 307 || code == 308) {
+                        val nextLoc = conn.getHeaderField("Location") ?: break
+                        conn.disconnect()
+                        currentUrl = nextLoc
+                        redirects++
+                    } else {
+                        break
+                    }
+                }
+
+                val activeConn = conn ?: throw Exception("Không mở được kết nối tải APK.")
+                if (activeConn.responseCode != 200) {
+                    val errCode = activeConn.responseCode
+                    activeConn.disconnect()
+                    throw Exception("Máy chủ trả về lỗi HTTP $errCode")
+                }
+
+                val totalBytes = activeConn.contentLengthLong
+                var downloaded = 0L
+                val buffer = ByteArray(8192)
+                var lastPct = -1
+
+                activeConn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (totalBytes > 0) {
+                                val pct = ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    mainHandler.post { onProgress(pct) }
+                                }
+                            }
+                        }
+                    }
+                }
+                activeConn.disconnect()
+
+                mainHandler.post {
+                    try {
+                        val apkUri = FileProvider.getUriForFile(
+                            activity,
+                            "${activity.packageName}.fileprovider",
+                            outFile
+                        )
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(apkUri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(installIntent)
+                        onFinished(true, "Đã tải xong bản cập nhật!")
+                    } catch (installErr: Exception) {
+                        val errMsg = installErr.message ?: "Không mở được trình cài đặt."
+                        onFinished(false, "Lỗi mở trình cài đặt: $errMsg")
+                    }
+                }
+            } catch (e: Exception) {
+                val errMsg = e.message ?: "Không tải được tệp APK."
+                mainHandler.post {
+                    onFinished(false, "Tải cập nhật thất bại: $errMsg")
+                }
+            }
+        }
+    }
+}

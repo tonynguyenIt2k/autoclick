@@ -1,0 +1,300 @@
+package com.qrbatch.autoclick
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+object FirebaseSyncClient {
+
+    private const val PREFS_NAME = "qrbatch_firebase_sync_prefs"
+    private const val KEY_CHANNEL_ID = "sync_channel_id"
+    private const val KEY_AUTO_SYNC = "auto_sync_enabled"
+    private const val KEY_KEEP_POINTS = "keep_local_points"
+    private const val KEY_LAST_UPDATE_TIME = "last_update_time"
+
+    private const val PROJECT_ID = "stone-buttress-w98sv"
+    private const val DATABASE_ID = "ai-studio-qrbatchtochymqrt-4579174c-266d-43cb-9fcc-008eaf0b8c19"
+    private const val API_KEY = "AIzaSyCRfRCOWuNHwZyMm45HzXPDIPXfjy3Xlu0"
+    const val DEFAULT_CHANNEL_ID = ""
+
+    private val executor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    data class SyncResult(
+        val success: Boolean,
+        val changed: Boolean,
+        val productCount: Int = 0,
+        val syncedAtLabel: String = "",
+        val message: String = "",
+        val apkRepo: String = "",
+        val apkVersionName: String = "",
+        val apkVersionCode: Int = 0,
+        val apkDownloadUrl: String = ""
+    )
+
+    fun getChannelId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_CHANNEL_ID, DEFAULT_CHANNEL_ID).orEmpty().trim()
+    }
+
+    fun saveChannelId(context: Context, channelId: String) {
+        val cleaned = channelId.trim()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prev = prefs.getString(KEY_CHANNEL_ID, "").orEmpty()
+        val editor = prefs.edit().putString(KEY_CHANNEL_ID, cleaned)
+        if (prev != cleaned) {
+            editor.remove(KEY_LAST_UPDATE_TIME)
+        }
+        editor.apply()
+    }
+
+    fun isAutoSyncEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_AUTO_SYNC, true)
+    }
+
+    fun setAutoSyncEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_SYNC, enabled)
+            .apply()
+    }
+
+    fun isKeepLocalPoints(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_KEEP_POINTS, false)
+    }
+
+    fun setKeepLocalPoints(context: Context, keep: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_KEEP_POINTS, keep)
+            .apply()
+    }
+
+    fun fetchLatest(
+        context: Context,
+        forceApply: Boolean,
+        onResult: (SyncResult) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx)
+        if (channelId.length < 16) {
+            mainHandler.post {
+                onResult(
+                    SyncResult(
+                        success = false,
+                        changed = false,
+                        message = "Chưa có Mã kênh đồng bộ hợp lệ. Hãy đăng nhập Google trên web QRBatch rồi chép Mã kênh vào đây."
+                    )
+                )
+            }
+            return
+        }
+
+        executor.execute {
+            val result = performHttpFetch(appCtx, channelId, forceApply)
+            mainHandler.post { onResult(result) }
+        }
+    }
+
+    private fun performHttpFetch(
+        context: Context,
+        channelId: String,
+        forceApply: Boolean
+    ): SyncResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedChannel = URLEncoder.encode(channelId, "UTF-8")
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/syncChannels/$encodedChannel?key=$encodedKey"
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/json")
+            }
+
+            val code = conn.responseCode
+            if (code == 404) {
+                return SyncResult(
+                    success = false,
+                    changed = false,
+                    message = "Chưa tìm thấy kênh này trên Firebase. Hãy mở web QRBatch và bấm Đồng bộ ngay."
+                )
+            }
+            if (code != 200) {
+                return SyncResult(
+                    success = false,
+                    changed = false,
+                    message = "Không thể đọc Firebase (HTTP $code)."
+                )
+            }
+
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val root = JSONObject(body)
+            val updateTime = root.optString("updateTime", "")
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val lastSeen = prefs.getString(KEY_LAST_UPDATE_TIME, "").orEmpty()
+
+            val fields = root.optJSONObject("fields")
+                ?: return SyncResult(
+                    success = false,
+                    changed = false,
+                    message = "Dữ liệu Firebase trống."
+                )
+
+            val productCount = readInt(fields, "productCount", 0)
+            val apkRepo = readString(fields, "apkRepo", "")
+            val apkVersionName = readString(fields, "apkVersionName", "")
+            val apkVersionCode = readInt(fields, "apkVersionCode", 0)
+            val apkDownloadUrl = readString(fields, "apkDownloadUrl", "")
+            if (apkRepo.contains("/")) {
+                AppUpdater.saveGithubRepo(context, apkRepo)
+            }
+
+            val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+
+            if (!forceApply && updateTime.isNotEmpty() && updateTime == lastSeen) {
+                return SyncResult(
+                    success = true,
+                    changed = false,
+                    productCount = productCount,
+                    syncedAtLabel = timeLabel,
+                    message = "Đã khớp bản mới nhất trên Firebase",
+                    apkRepo = apkRepo,
+                    apkVersionName = apkVersionName,
+                    apkVersionCode = apkVersionCode,
+                    apkDownloadUrl = apkDownloadUrl
+                )
+            }
+
+            val intervalMs = readLong(fields, "intervalMs", AutoClickConfig.current.intervalMs).coerceAtLeast(200L)
+            val totalClicks = readInt(fields, "totalClicks", AutoClickConfig.current.totalCycles).coerceAtLeast(1)
+            val startDelayMs = readLong(fields, "startDelayMs", AutoClickConfig.current.startDelayMs).coerceAtLeast(0L)
+            val offsetAfterQrMs = readLong(fields, "offsetAfterQrMs", AutoClickConfig.current.offsetAfterQrMs).coerceAtLeast(0L)
+            val randomJitterPx = readInt(fields, "randomJitterPx", AutoClickConfig.current.randomJitterPx).coerceAtLeast(0)
+
+            val keepLocalPoints = isKeepLocalPoints(context)
+            val nextPoints = mutableListOf<TapPoint>()
+            if (!keepLocalPoints) {
+                val metrics = context.resources.displayMetrics
+                val screenW = metrics.widthPixels.toFloat().coerceAtLeast(320f)
+                val screenH = metrics.heightPixels.toFloat().coerceAtLeast(480f)
+                val arrValues = fields
+                    .optJSONObject("points")
+                    ?.optJSONObject("arrayValue")
+                    ?.optJSONArray("values")
+
+                if (arrValues != null) {
+                    for (i in 0 until arrValues.length()) {
+                        val ptFields = arrValues
+                            .optJSONObject(i)
+                            ?.optJSONObject("mapValue")
+                            ?.optJSONObject("fields") ?: continue
+
+                        val label = readString(ptFields, "label", "Điểm ${i + 1}")
+                        val xPct = readDouble(ptFields, "xPercent", 50.0).coerceIn(2.0, 98.0)
+                        val yPct = readDouble(ptFields, "yPercent", 85.0).coerceIn(2.0, 98.0)
+                        val holdMs = readLong(ptFields, "holdMs", 60L).coerceAtLeast(25L)
+                        val afterDelayMs = readLong(ptFields, "afterDelayMs", 0L).coerceAtLeast(0L)
+
+                        nextPoints.add(
+                            TapPoint(
+                                label = label,
+                                x = (xPct / 100.0 * screenW).toFloat(),
+                                y = (yPct / 100.0 * screenH).toFloat(),
+                                holdMs = holdMs,
+                                afterDelayMs = afterDelayMs
+                            )
+                        )
+                    }
+                }
+            }
+
+            AutoClickConfig.current = AutoClickConfig(
+                intervalMs = intervalMs,
+                totalCycles = totalClicks,
+                startDelayMs = startDelayMs,
+                offsetAfterQrMs = offsetAfterQrMs,
+                randomJitterPx = randomJitterPx,
+                points = if (!keepLocalPoints && nextPoints.isNotEmpty()) nextPoints else AutoClickConfig.current.points
+            )
+
+            if (updateTime.isNotEmpty()) {
+                prefs.edit().putString(KEY_LAST_UPDATE_TIME, updateTime).apply()
+            }
+
+            SyncResult(
+                success = true,
+                changed = true,
+                productCount = productCount,
+                syncedAtLabel = timeLabel,
+                message = "Đã cập nhật từ Firebase lúc $timeLabel",
+                apkRepo = apkRepo,
+                apkVersionName = apkVersionName,
+                apkVersionCode = apkVersionCode,
+                apkDownloadUrl = apkDownloadUrl
+            )
+        } catch (e: Exception) {
+            val errMsg = e.message ?: "Không xác định"
+            SyncResult(
+                success = false,
+                changed = false,
+                message = "Lỗi kết nối mạng: $errMsg"
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun readInt(fields: JSONObject, key: String, fallback: Int): Int {
+        val obj = fields.optJSONObject(key) ?: return fallback
+        if (obj.has("integerValue")) {
+            return obj.optString("integerValue").toIntOrNull() ?: fallback
+        }
+        if (obj.has("doubleValue")) {
+            return obj.optDouble("doubleValue", fallback.toDouble()).toInt()
+        }
+        return fallback
+    }
+
+    private fun readLong(fields: JSONObject, key: String, fallback: Long): Long {
+        val obj = fields.optJSONObject(key) ?: return fallback
+        if (obj.has("integerValue")) {
+            return obj.optString("integerValue").toLongOrNull() ?: fallback
+        }
+        if (obj.has("doubleValue")) {
+            return obj.optDouble("doubleValue", fallback.toDouble()).toLong()
+        }
+        return fallback
+    }
+
+    private fun readDouble(fields: JSONObject, key: String, fallback: Double): Double {
+        val obj = fields.optJSONObject(key) ?: return fallback
+        if (obj.has("doubleValue")) {
+            return obj.optDouble("doubleValue", fallback)
+        }
+        if (obj.has("integerValue")) {
+            return obj.optString("integerValue").toDoubleOrNull() ?: fallback
+        }
+        return fallback
+    }
+
+    private fun readString(fields: JSONObject, key: String, fallback: String): String {
+        val obj = fields.optJSONObject(key) ?: return fallback
+        val str = obj.optString("stringValue", "")
+        return if (str.isNotEmpty()) str else fallback
+    }
+}

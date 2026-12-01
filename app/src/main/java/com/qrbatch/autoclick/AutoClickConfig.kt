@@ -24,24 +24,26 @@ data class AutoClickConfig(
         @Volatile
         var current: AutoClickConfig = AutoClickConfig()
 
-        fun applyFromJson(jsonText: String): Boolean {
+        fun applyFromJson(jsonText: String, keepLocalPoints: Boolean = false): Boolean {
             return try {
                 val obj = JSONObject(jsonText.trim())
                 val nextPoints = mutableListOf<TapPoint>()
-                val arr = obj.optJSONArray("p")
-                if (arr != null) {
-                    for (idx in 0 until arr.length()) {
-                        val tuple = arr.optJSONArray(idx) ?: continue
-                        if (tuple.length() >= 2) {
-                            nextPoints.add(
-                                TapPoint(
-                                    label = "Điểm ${idx + 1}",
-                                    x = tuple.optDouble(0, 540.0).toFloat(),
-                                    y = tuple.optDouble(1, 1800.0).toFloat(),
-                                    holdMs = tuple.optLong(2, 60L).coerceAtLeast(25L),
-                                    afterDelayMs = tuple.optLong(3, 0L).coerceAtLeast(0L)
+                if (!keepLocalPoints) {
+                    val arr = obj.optJSONArray("p")
+                    if (arr != null) {
+                        for (idx in 0 until arr.length()) {
+                            val tuple = arr.optJSONArray(idx) ?: continue
+                            if (tuple.length() >= 2) {
+                                nextPoints.add(
+                                    TapPoint(
+                                        label = "Điểm ${idx + 1}",
+                                        x = tuple.optDouble(0, 540.0).toFloat(),
+                                        y = tuple.optDouble(1, 1800.0).toFloat(),
+                                        holdMs = tuple.optLong(2, 60L).coerceAtLeast(25L),
+                                        afterDelayMs = tuple.optLong(3, 0L).coerceAtLeast(0L)
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -51,7 +53,7 @@ data class AutoClickConfig(
                     startDelayMs = obj.optLong("s", current.startDelayMs).coerceAtLeast(0L),
                     offsetAfterQrMs = obj.optLong("o", current.offsetAfterQrMs).coerceAtLeast(0L),
                     randomJitterPx = obj.optInt("j", current.randomJitterPx).coerceAtLeast(0),
-                    points = if (nextPoints.isNotEmpty()) nextPoints else current.points
+                    points = if (!keepLocalPoints && nextPoints.isNotEmpty()) nextPoints else current.points
                 )
                 true
             } catch (_: Exception) {
