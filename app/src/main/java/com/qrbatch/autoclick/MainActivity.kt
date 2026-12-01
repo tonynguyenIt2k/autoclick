@@ -991,7 +991,6 @@ class MainActivity : AppCompatActivity() {
 
         rootLayout.addView(scrollView)
         rootLayout.addView(bottomBar)
-        mainDashboardContainer = rootLayout
         rootFrame.addView(rootLayout)
         setContentView(rootFrame)
 
@@ -1209,6 +1208,7 @@ class MainActivity : AppCompatActivity() {
             val parsed = QrAuthHelper.parseQrPayload(raw)
             if (parsed == null) {
                 loginStatusText.text = "Mã kênh không hợp lệ. Vui lòng quét mã QR hoặc nhập đúng mã kênh qrb_..."
+                loginStatusText.setTextColor(Color.parseColor("#F87171"))
                 loginStatusText.visibility = View.VISIBLE
                 return@makeSecondaryButton
             }
@@ -1979,9 +1979,26 @@ class MainActivity : AppCompatActivity() {
         permToggleText.text = if (permExpanded) "▴" else "▾"
     }
 
+    private fun isAccessibilityEnabled(): Boolean {
+        if (AutoClickAccessibilityService.instance != null) return true
+        return try {
+            val enabledServices = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            val fullName = "$packageName/${AutoClickAccessibilityService::class.java.name}"
+            val shortName = "$packageName/.AutoClickAccessibilityService"
+            enabledServices.split(':').any {
+                it.equals(fullName, ignoreCase = true) || it.equals(shortName, ignoreCase = true)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun refreshPermissionBadges() {
         val hasOverlay = Settings.canDrawOverlays(this)
-        val hasAcc = AutoClickAccessibilityService.instance != null
+        val hasAcc = isAccessibilityEnabled()
         val allGranted = hasOverlay && hasAcc
 
         overlayBadge.text = if (hasOverlay) "Đã bật" else "Chưa bật"

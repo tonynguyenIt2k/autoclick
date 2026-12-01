@@ -9,6 +9,10 @@
         android:id="@+id/zxing_barcode_scanner"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        app:zxing_framing_rect_width="256dp"
+        app:zxing_framing_rect_height="256dp"
+        app:zxing_preview_scaling_strategy="centerCrop"
+        app:zxing_use_texture_view="false"
         app:zxing_scanner_layout="@layout/view_qr_scanner" />
 
     <LinearLayout
