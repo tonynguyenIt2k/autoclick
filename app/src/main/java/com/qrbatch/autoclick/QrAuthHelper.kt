@@ -108,7 +108,7 @@ object QrAuthHelper {
     fun isLoggedIn(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val flag = prefs.getBoolean(KEY_LOGGED_IN, false)
-        return flag || isValidChannelId(FirebaseSyncClient.getChannelId(context))
+        return flag && isValidChannelId(FirebaseSyncClient.getChannelId(context))
     }
 
     fun clearAccount(context: Context) {
