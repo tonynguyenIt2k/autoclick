@@ -175,7 +175,6 @@ class MainActivity : AppCompatActivity() {
     private var welcomeOverlay: LinearLayout? = null
     private lateinit var qrAccountStatusText: TextView
     private lateinit var scanQrLoginBtn: TextView
-    private lateinit var showWebQrBtn: TextView
     private lateinit var logoutQrBtn: TextView
     private lateinit var launchBtn: TextView
 
@@ -206,46 +205,29 @@ class MainActivity : AppCompatActivity() {
         val raw = result.contents?.trim().orEmpty()
         if (raw.isEmpty()) return@registerForActivityResult
 
-        // 1. Check if this is a Web Login QR (qrbatch://weblogin?s=qrs_...)
+        // Mobile app uses its square QR camera strictly to approve Web Login QR (qrbatch://weblogin?s=qrs_...)
         val webSessionId = QrAuthHelper.parseWebLoginSessionId(raw)
-        if (webSessionId != null) {
-            if (!QrAuthHelper.isLoggedIn(this)) {
-                AlertDialog.Builder(this)
-                    .setTitle("App điện thoại chưa đăng nhập")
-                    .setMessage(
-                        "Để quét mã QR đăng nhập cho Web, ứng dụng trên điện thoại cần đăng nhập trước. " +
-                            "Hãy đăng nhập Google trên Web 1 lần rồi quét mã QR ghép nối điện thoại."
-                    )
-                    .setPositiveButton("Đã hiểu", null)
-                    .show()
-                return@registerForActivityResult
-            }
-            promptConfirmWebQrLogin(webSessionId)
-            return@registerForActivityResult
-        }
-
-        // 2. Otherwise parse as Mobile Pairing QR (qrbatch://pair?c=...)
-        val parsed = QrAuthHelper.parseQrPayload(raw)
-        if (parsed == null) {
+        if (webSessionId == null) {
             Toast.makeText(
                 this,
-                "Mã QR không phải mã đăng nhập QRBatch. Hãy mở mục Đăng nhập QR trên web QRBatch.",
+                "Mã QR không phải mã đăng nhập Web QRBatch. Hãy mở tab Mã QR App trên trình duyệt máy tính.",
                 Toast.LENGTH_LONG
             ).show()
             return@registerForActivityResult
         }
 
-        QrAuthHelper.saveAccount(this, parsed)
-        channelInput.setText(parsed.channelId)
-        refreshQrAccountUi()
-        dismissWelcomeScreen()
-        updateAccessGates()
-        Toast.makeText(
-            this,
-            "Đăng nhập QR thành công! Đang đồng bộ dữ liệu...",
-            Toast.LENGTH_SHORT
-        ).show()
-        triggerFirebaseSync(forceApply = true, showToast = true)
+        if (!QrAuthHelper.isLoggedIn(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("App điện thoại chưa đăng nhập")
+                .setMessage(
+                    "Vui lòng đăng nhập trên ứng dụng bằng Email/Mật khẩu hoặc Google trước khi quét mã QR cho Web."
+                )
+                .setPositiveButton("Đã hiểu", null)
+                .show()
+            return@registerForActivityResult
+        }
+
+        promptConfirmWebQrLogin(webSessionId)
     }
 
     private val pollRunnable = object : Runnable {
@@ -722,12 +704,12 @@ class MainActivity : AppCompatActivity() {
         content.addView(timingCard)
 
         // ============================================================
-        // CARD 3: QR LOGIN & FAST SYNC (Camera QR Scan + Firebase + JSON)
+        // CARD 3: ACCOUNT & WEB QR APPROVAL + FIREBASE SYNC
         // ============================================================
         val syncCard = makeCardContainer()
 
         syncCard.addView(TextView(this).apply {
-            text = "3. Đăng nhập QR & Đồng bộ Web"
+            text = "3. Tài khoản & Đồng bộ Web"
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(pal.textPrimary))
@@ -735,25 +717,17 @@ class MainActivity : AppCompatActivity() {
         })
 
         qrAccountStatusText = TextView(this).apply {
-            text = "Chưa đăng nhập QR — bấm nút dưới để quét mã trên web QRBatch"
+            text = "Chưa đăng nhập tài khoản"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(pal.summaryAccent))
-            setPadding(0, 0, 0, dp(8f))
+            setPadding(0, 0, 0, dp(10f))
         }
         syncCard.addView(qrAccountStatusText)
 
-        val qrActionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10f) }
-        }
-
         scanQrLoginBtn = TextView(this).apply {
-            text = "Quét QR đăng nhập Web"
-            textSize = 12.5f
+            text = "Quét QR đăng nhập cho Web"
+            textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -761,25 +735,27 @@ class MainActivity : AppCompatActivity() {
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1D4ED8"))
             ).apply { cornerRadius = dp(12f).toFloat() }
-            layoutParams = LinearLayout.LayoutParams(0, dp(44f), 1.3f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46f)
+            ).apply { bottomMargin = dp(8f) }
             setOnClickListener { launchQrLoginScanner() }
         }
+        syncCard.addView(scanQrLoginBtn)
 
-        showWebQrBtn = makeSecondaryButton("Mã QR máy này") {
-            showMobileQrForWebDialog()
+        val googleCardBtn = makeGoogleSignInButton("Đổi sang tài khoản Google") {
+            launchGoogleSignIn()
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(44f), 0.9f).apply {
-                leftMargin = dp(8f)
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44f)
+            ).apply { bottomMargin = dp(10f) }
         }
-
-        qrActionRow.addView(scanQrLoginBtn)
-        qrActionRow.addView(showWebQrBtn)
-        syncCard.addView(qrActionRow)
+        syncCard.addView(googleCardBtn)
 
         logoutQrBtn = TextView(this).apply {
-            text = "Đăng xuất phiên QR hiện tại"
-            textSize = 11.5f
+            text = "Đăng xuất tài khoản"
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F87171"))
             setPadding(0, 0, 0, dp(8f))
@@ -792,7 +768,7 @@ class MainActivity : AppCompatActivity() {
                 channelInput.setText("")
                 refreshQrAccountUi()
                 updateAccessGates()
-                Toast.makeText(this@MainActivity, "Đã đăng xuất phiên QR.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Đã đăng xuất tài khoản.", Toast.LENGTH_SHORT).show()
             }
         }
         syncCard.addView(logoutQrBtn)
@@ -806,7 +782,7 @@ class MainActivity : AppCompatActivity() {
         syncCard.addView(firebaseStatusText)
 
         syncCard.addView(TextView(this).apply {
-            text = "Mã kênh đồng bộ Firebase (tự điền sau khi quét QR)"
+            text = "Mã kênh đồng bộ Firebase (tự gắn theo tài khoản)"
             textSize = 11.5f
             setTextColor(Color.parseColor(pal.textSecondary))
             setPadding(0, 0, 0, dp(5f))
@@ -999,12 +975,19 @@ class MainActivity : AppCompatActivity() {
         refreshOverlayButtonState()
         refreshQrAccountUi()
         updateAccessGates()
+        handleIncomingAuthIntent(intent)
         checkAppUpdate(manual = false)
 
         val hasSeenWelcome = uiPrefs.getBoolean("has_seen_welcome", false)
-        if (!hasSeenWelcome) {
+        if (!hasSeenWelcome && !QrAuthHelper.isLoggedIn(this)) {
             showWelcomeScreen()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingAuthIntent(intent)
     }
 
     override fun onResume() {
@@ -1024,6 +1007,49 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         pollHandler.removeCallbacks(pollRunnable)
         super.onPause()
+    }
+
+    private fun handleIncomingAuthIntent(incomingIntent: Intent?) {
+        val rawUri = incomingIntent?.data?.toString()?.trim().orEmpty()
+        if (rawUri.isEmpty() || !rawUri.startsWith("qrbatch://pair")) return
+
+        val parsed = QrAuthHelper.parseQrPayload(rawUri) ?: return
+        QrAuthHelper.saveAccount(this, parsed)
+        channelInput.setText(parsed.channelId)
+        refreshQrAccountUi()
+        dismissWelcomeScreen()
+        updateAccessGates()
+
+        val label = QrAuthHelper.getAccountLabel(this)
+        val method = if (parsed.provider == "google") "Google" else "QR"
+        Toast.makeText(
+            this,
+            "Đăng nhập $method thành công ($label)! Đang đồng bộ Firebase...",
+            Toast.LENGTH_LONG
+        ).show()
+        triggerFirebaseSync(forceApply = true, showToast = false)
+
+        // Clear consumed data so rotation/recreate doesn't re-trigger toast
+        incomingIntent?.data = null
+    }
+
+    private fun launchGoogleSignIn() {
+        try {
+            val authUrl = QrAuthHelper.buildGoogleAuthUrl()
+            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+            startActivity(browserIntent)
+            Toast.makeText(
+                this,
+                "Đang mở trình duyệt để đăng nhập Google...",
+                Toast.LENGTH_SHORT
+            ).show()
+        } catch (_: Exception) {
+            Toast.makeText(
+                this,
+                "Không tìm thấy trình duyệt trên máy để mở đăng nhập Google.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun launchQrLoginScanner() {
@@ -1146,15 +1172,100 @@ class MainActivity : AppCompatActivity() {
         })
 
         card.addView(TextView(this).apply {
-            text = "Bạn cần đăng nhập tài khoản trước khi cấp quyền và sử dụng QRBatch Auto Click. Mở web QRBatch trên máy tính → đăng nhập Google → bấm Đăng nhập QR rồi quét mã bằng nút bên dưới."
+            text = "Đăng nhập bằng tài khoản Email & Mật khẩu hoặc Google để đồng bộ dữ liệu và sử dụng QRBatch Auto Click."
             textSize = 13f
             setTextColor(Color.parseColor(pal.textSecondary))
             setLineSpacing(dp(4f).toFloat(), 1f)
-            setPadding(0, dp(8f), 0, dp(18f))
+            setPadding(0, dp(8f), 0, dp(16f))
         })
 
-        val scanBtn = TextView(this).apply {
-            text = "Quét mã QR đăng nhập"
+        var isSignUpMode = false
+        var isSubmitting = false
+
+        // Segmented toggle: Đăng nhập / Đăng ký mới
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = makeRoundedBg(pal.inputBg, 12f, pal.inputBorder)
+            setPadding(dp(4f), dp(4f), dp(4f), dp(4f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14f) }
+        }
+        val signInTabBtn = TextView(this).apply {
+            text = "Đăng nhập"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(8f), dp(9f), dp(8f), dp(9f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val signUpTabBtn = TextView(this).apply {
+            text = "Đăng ký mới"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(8f), dp(9f), dp(8f), dp(9f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        modeRow.addView(signInTabBtn)
+        modeRow.addView(signUpTabBtn)
+        card.addView(modeRow)
+
+        card.addView(TextView(this).apply {
+            text = "Email"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.textSecondary))
+            setPadding(0, 0, 0, dp(6f))
+        })
+
+        val emailInput = EditText(this).apply {
+            hint = "name@example.com"
+            textSize = 14f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setTextColor(Color.parseColor(pal.textPrimary))
+            setHintTextColor(Color.parseColor(pal.textMuted))
+            background = makeRoundedBg(pal.inputBg, 12f, pal.inputBorder)
+            setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10f) }
+        }
+        card.addView(emailInput)
+
+        card.addView(TextView(this).apply {
+            text = "Mật khẩu"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.textSecondary))
+            setPadding(0, 0, 0, dp(6f))
+        })
+
+        val passwordInput = EditText(this).apply {
+            hint = "Nhập mật khẩu (tối thiểu 6 ký tự)"
+            textSize = 14f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextColor(Color.parseColor(pal.textPrimary))
+            setHintTextColor(Color.parseColor(pal.textMuted))
+            background = makeRoundedBg(pal.inputBg, 12f, pal.inputBorder)
+            setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+        }
+        card.addView(passwordInput)
+
+        val loginStatusText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#F87171"))
+            setPadding(0, dp(8f), 0, 0)
+            visibility = View.GONE
+        }
+        card.addView(loginStatusText)
+
+        val emailSubmitBtn = TextView(this).apply {
+            text = "Đăng nhập bằng Mật khẩu"
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -1165,78 +1276,141 @@ class MainActivity : AppCompatActivity() {
                 intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#1D4ED8"))
             ).apply { cornerRadius = dp(14f).toFloat() }
             setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
-            setOnClickListener { launchQrLoginScanner() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(50f)
+            ).apply { topMargin = dp(12f) }
         }
-        card.addView(scanBtn)
+        card.addView(emailSubmitBtn)
 
-        card.addView(makeDivider(topDp = 18f, bottomDp = 14f))
-
-        card.addView(TextView(this).apply {
-            text = "Hoặc nhập Mã kênh đồng bộ thủ công:"
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(pal.textSecondary))
-            setPadding(0, 0, 0, dp(8f))
-        })
-
-        val manualChannelInput = EditText(this).apply {
-            val prefill = FirebaseSyncClient.getChannelId(this@MainActivity)
-            if (QrAuthHelper.isValidChannelId(prefill)) {
-                setText(prefill)
+        fun applyAuthModeUi() {
+            if (isSignUpMode) {
+                signInTabBtn.background = null
+                signInTabBtn.setTextColor(Color.parseColor(pal.textSecondary))
+                signUpTabBtn.background = makeRoundedBg("#2563EB", 9f)
+                signUpTabBtn.setTextColor(Color.WHITE)
+                emailSubmitBtn.text = if (isSubmitting) "Đang tạo tài khoản..." else "Tạo tài khoản & Đăng nhập"
+            } else {
+                signUpTabBtn.background = null
+                signUpTabBtn.setTextColor(Color.parseColor(pal.textSecondary))
+                signInTabBtn.background = makeRoundedBg("#2563EB", 9f)
+                signInTabBtn.setTextColor(Color.WHITE)
+                emailSubmitBtn.text = if (isSubmitting) "Đang xác thực..." else "Đăng nhập bằng Mật khẩu"
             }
-            hint = "qrb_xxxxxxxxxxxxxxxxxxxx"
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            isSingleLine = true
-            setTextColor(Color.parseColor(pal.textPrimary))
-            setHintTextColor(Color.parseColor(pal.textMuted))
-            background = makeRoundedBg(pal.inputBg, 12f, pal.inputBorder)
-            setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
         }
-        card.addView(manualChannelInput)
+        applyAuthModeUi()
 
-        val loginStatusText = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#F87171"))
-            setPadding(0, dp(8f), 0, 0)
-            visibility = View.GONE
+        signInTabBtn.setOnClickListener {
+            if (isSubmitting) return@setOnClickListener
+            isSignUpMode = false
+            loginStatusText.visibility = View.GONE
+            applyAuthModeUi()
         }
-        card.addView(loginStatusText)
+        signUpTabBtn.setOnClickListener {
+            if (isSubmitting) return@setOnClickListener
+            isSignUpMode = true
+            loginStatusText.visibility = View.GONE
+            applyAuthModeUi()
+        }
 
-        val manualLoginBtn = makeSecondaryButton("Xác thực mã kênh & Đăng nhập") {
-            val raw = manualChannelInput.text?.toString().orEmpty().trim()
-            val parsed = QrAuthHelper.parseQrPayload(raw)
-            if (parsed == null) {
-                loginStatusText.text = "Mã kênh không hợp lệ. Vui lòng quét mã QR hoặc nhập đúng mã kênh qrb_..."
+        emailSubmitBtn.setOnClickListener {
+            if (isSubmitting) return@setOnClickListener
+            val emailVal = emailInput.text?.toString().orEmpty().trim()
+            val passVal = passwordInput.text?.toString().orEmpty()
+            if (emailVal.isEmpty() || !emailVal.contains("@") || !emailVal.contains(".")) {
+                loginStatusText.text = "Vui lòng nhập địa chỉ email hợp lệ."
                 loginStatusText.setTextColor(Color.parseColor("#F87171"))
                 loginStatusText.visibility = View.VISIBLE
-                return@makeSecondaryButton
+                return@setOnClickListener
             }
-            loginStatusText.text = "Đang xác thực mã kênh trên Firebase..."
+            if (passVal.length < 6) {
+                loginStatusText.text = "Mật khẩu cần tối thiểu 6 ký tự."
+                loginStatusText.setTextColor(Color.parseColor("#F87171"))
+                loginStatusText.visibility = View.VISIBLE
+                return@setOnClickListener
+            }
+
+            isSubmitting = true
+            emailSubmitBtn.alpha = 0.7f
+            applyAuthModeUi()
+            loginStatusText.text = if (isSignUpMode) "Đang tạo tài khoản trên Firebase..." else "Đang xác thực tài khoản..."
             loginStatusText.setTextColor(Color.parseColor(pal.summaryAccent))
             loginStatusText.visibility = View.VISIBLE
 
-            FirebaseSyncClient.saveChannelId(this@MainActivity, parsed.channelId)
-            FirebaseSyncClient.fetchLatest(this@MainActivity, forceApply = true) { res ->
-                if (res.success) {
-                    QrAuthHelper.saveAccount(this@MainActivity, parsed)
-                    channelInput.setText(parsed.channelId)
+            FirebaseSyncClient.authenticateWithEmailPassword(
+                context = this@MainActivity,
+                email = emailVal,
+                password = passVal,
+                isSignUp = isSignUpMode
+            ) { res ->
+                isSubmitting = false
+                emailSubmitBtn.alpha = 1f
+                applyAuthModeUi()
+                if (res.success && QrAuthHelper.isValidChannelId(res.channelId)) {
+                    QrAuthHelper.saveAccount(
+                        this@MainActivity,
+                        QrAuthHelper.QrAccountData(
+                            channelId = res.channelId,
+                            apkRepo = res.apkRepo,
+                            accountLabel = res.email.ifBlank { emailVal },
+                            provider = "password"
+                        )
+                    )
+                    channelInput.setText(res.channelId)
                     refreshQrAccountUi()
                     updateAccessGates()
-                    Toast.makeText(this@MainActivity, "Đăng nhập thành công!", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Đăng nhập thành công!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    triggerFirebaseSync(forceApply = true, showToast = false)
                 } else {
                     loginStatusText.text = res.message
                     loginStatusText.setTextColor(Color.parseColor("#F87171"))
                     loginStatusText.visibility = View.VISIBLE
                 }
             }
+        }
+
+        // Divider between Email/Password and Google
+        val orRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(18f)
+                bottomMargin = dp(14f)
+            }
+        }
+        orRow.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor(pal.divider))
+            layoutParams = LinearLayout.LayoutParams(0, dp(1f), 1f)
+        })
+        orRow.addView(TextView(this).apply {
+            text = "Hoặc"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.textMuted))
+            setPadding(dp(12f), 0, dp(12f), 0)
+        })
+        orRow.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor(pal.divider))
+            layoutParams = LinearLayout.LayoutParams(0, dp(1f), 1f)
+        })
+        card.addView(orRow)
+
+        val googleBtn = makeGoogleSignInButton("Đăng nhập bằng Google") {
+            launchGoogleSignIn()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(44f)
-            ).apply { topMargin = dp(10f) }
+                dp(50f)
+            )
         }
-        card.addView(manualLoginBtn)
+        card.addView(googleBtn)
 
         col.addView(card)
         scroll.addView(col)
@@ -1493,64 +1667,24 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showMobileQrForWebDialog() {
-        val pairUri = QrAuthHelper.buildPairUri(this)
-        if (pairUri.isBlank()) {
-            Toast.makeText(
-                this,
-                "Bạn chưa đăng nhập phiên QR. Hãy bấm “Quét QR đăng nhập” trước.",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-        val bmp = QrAuthHelper.generateQrBitmap(pairUri, dp(230f))
-        if (bmp == null) {
-            Toast.makeText(this, "Không thể tạo ảnh mã QR.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20f), dp(18f), dp(20f), dp(10f))
-        }
-        val qrWrap = FrameLayout(this).apply {
-            background = makeRoundedBg("#FFFFFF", 14f, "#E2E8F0")
-            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
-        }
-        qrWrap.addView(ImageView(this).apply {
-            setImageBitmap(bmp)
-            layoutParams = FrameLayout.LayoutParams(dp(220f), dp(220f))
-        })
-        box.addView(qrWrap)
-        box.addView(TextView(this).apply {
-            text = "Dùng mã này để chia sẻ phiên sang điện thoại khác (hoặc dùng nút Quét QR đăng nhập Web để quét mã trên máy tính)."
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12f), 0, 0)
-        })
-
-        AlertDialog.Builder(this)
-            .setTitle("Mã QR tài khoản máy này")
-            .setView(box)
-            .setPositiveButton("Đóng", null)
-            .show()
-    }
-
     private fun refreshQrAccountUi() {
         val loggedIn = QrAuthHelper.isLoggedIn(this)
         val label = QrAuthHelper.getAccountLabel(this)
+        val provider = QrAuthHelper.getAuthProvider(this)
         if (loggedIn && label.isNotBlank()) {
-            qrAccountStatusText.text = "Đã đăng nhập: $label — sẵn sàng quét QR đăng nhập cho Web"
+            val methodPrefix = when (provider) {
+                "google" -> "Đã đăng nhập Google"
+                "password" -> "Đã đăng nhập Email"
+                else -> "Đã đăng nhập"
+            }
+            qrAccountStatusText.text = "$methodPrefix: $label — sẵn sàng quét QR đăng nhập cho Web"
             qrAccountStatusText.setTextColor(Color.parseColor(pal.syncOkText))
-            scanQrLoginBtn.text = "Quét QR đăng nhập Web"
-            showWebQrBtn.alpha = 1f
+            scanQrLoginBtn.text = "Quét QR đăng nhập cho Web"
             logoutQrBtn.visibility = View.VISIBLE
         } else {
-            qrAccountStatusText.text = "Chưa đăng nhập — quét mã QR ghép nối từ Web để bắt đầu"
+            qrAccountStatusText.text = "Chưa đăng nhập — vui lòng đăng nhập bằng Email/Mật khẩu hoặc Google"
             qrAccountStatusText.setTextColor(Color.parseColor(pal.summaryAccent))
-            scanQrLoginBtn.text = "Quét QR đăng nhập"
-            showWebQrBtn.alpha = 0.6f
+            scanQrLoginBtn.text = "Quét QR đăng nhập cho Web"
             logoutQrBtn.visibility = View.GONE
         }
     }
@@ -1753,10 +1887,14 @@ class MainActivity : AppCompatActivity() {
                     primaryCta.setOnClickListener { dismissWelcomeScreen() }
                     secondaryCta.visibility = View.GONE
                 } else {
-                    primaryCta.text = "Quét mã QR để đăng nhập ngay"
+                    primaryCta.text = "Đăng nhập bằng Mật khẩu / Google"
                     primaryCta.setOnClickListener {
                         dismissWelcomeScreen()
-                        launchQrLoginScanner()
+                    }
+                    secondaryCta.text = "Đăng nhập nhanh bằng Google"
+                    secondaryCta.setOnClickListener {
+                        dismissWelcomeScreen()
+                        launchGoogleSignIn()
                     }
                     secondaryCta.visibility = View.VISIBLE
                 }
@@ -1788,8 +1926,8 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Hướng dẫn nhanh QRBatch")
             .setMessage(
-                "1. Bật quyền Hiển thị trên ứng dụng khác và Dịch vụ Trợ năng.\n\n" +
-                    "2. Bấm “Quét QR đăng nhập” rồi đưa camera vào mã QR trên web QRBatch để kết nối & đồng bộ Firebase tức thì không cần mật khẩu.\n\n" +
+                "1. Đăng nhập tài khoản bằng Email/Mật khẩu hoặc Google và bật đủ 2 quyền (Hiển thị trên ứng dụng khác + Trợ năng).\n\n" +
+                    "2. Sau khi đăng nhập, bạn có thể bấm “Quét QR đăng nhập cho Web” để quét mã QR trên trình duyệt máy tính và đăng nhập Web tức thì.\n\n" +
                     "3. Bấm “Bật bảng điều khiển nổi”, kéo chấm xanh vào nút cần bấm rồi nhấn ▶ Chạy. Bấm “Ẩn” trên thanh nổi để thu gọn thành bong bóng."
             )
             .setPositiveButton("Đã hiểu", null)
@@ -2258,6 +2396,40 @@ class MainActivity : AppCompatActivity() {
             background = makeRoundedBg(pal.btnSecBg, 12f, pal.btnSecBorder)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeGoogleSignInButton(label: String, onClick: () -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = makeRoundedBg("#FFFFFF", 14f, "#CBD5E1", 1.2f)
+            setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+
+            addView(TextView(this@MainActivity).apply {
+                text = "G"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#4285F4"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply {
+                    rightMargin = dp(10f)
+                }
+            })
+
+            addView(TextView(this@MainActivity).apply {
+                text = label
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#0F172A"))
+            })
         }
     }
 }

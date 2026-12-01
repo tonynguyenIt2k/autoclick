@@ -11,18 +11,27 @@ import java.net.URLEncoder
 
 object QrAuthHelper {
 
+    const val DEFAULT_WEB_APP_URL = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
+
     private const val PREFS_NAME = "qrbatch_qr_auth_prefs"
     private const val KEY_ACCOUNT_LABEL = "qr_account_label"
     private const val KEY_LOGGED_IN = "qr_logged_in"
+    private const val KEY_AUTH_PROVIDER = "qr_auth_provider"
 
     data class QrAccountData(
         val channelId: String,
         val apkRepo: String = "",
-        val accountLabel: String = ""
+        val accountLabel: String = "",
+        val provider: String = "qr"
     )
 
     private val channelRegex = Regex("^[a-zA-Z0-9_-]{16,64}$")
     private val webSessionRegex = Regex("^qrs_[a-zA-Z0-9_-]{20,60}$")
+
+    fun buildGoogleAuthUrl(): String {
+        val base = DEFAULT_WEB_APP_URL.trim().trimEnd('/')
+        return "$base/?mobile_auth=google"
+    }
 
     fun isValidChannelId(id: String): Boolean = channelRegex.matches(id.trim())
 
@@ -53,7 +62,7 @@ object QrAuthHelper {
             return QrAccountData(channelId = text)
         }
 
-        // 2. URI format: qrbatch://pair?c=...&r=...&n=...
+        // 2. URI format: qrbatch://pair?c=...&r=...&n=...&provider=google
         if (text.startsWith("qrbatch://") || text.startsWith("http://") || text.startsWith("https://")) {
             return try {
                 val uri = Uri.parse(text)
@@ -61,7 +70,13 @@ object QrAuthHelper {
                 if (!isValidChannelId(channel)) return null
                 val repo = (uri.getQueryParameter("r") ?: "").trim()
                 val label = (uri.getQueryParameter("n") ?: "").trim().take(80)
-                QrAccountData(channelId = channel, apkRepo = repo, accountLabel = label)
+                val provider = (uri.getQueryParameter("provider") ?: "qr").trim().lowercase()
+                QrAccountData(
+                    channelId = channel,
+                    apkRepo = repo,
+                    accountLabel = label,
+                    provider = if (provider == "google") "google" else "qr"
+                )
             } catch (_: Exception) {
                 null
             }
@@ -75,7 +90,13 @@ object QrAuthHelper {
                 if (!isValidChannelId(channel)) return null
                 val repo = obj.optString("r", obj.optString("apkRepo", "")).trim()
                 val label = obj.optString("n", obj.optString("accountLabel", "")).trim().take(80)
-                QrAccountData(channelId = channel, apkRepo = repo, accountLabel = label)
+                val provider = obj.optString("provider", "qr").trim().lowercase()
+                QrAccountData(
+                    channelId = channel,
+                    apkRepo = repo,
+                    accountLabel = label,
+                    provider = if (provider == "google") "google" else "qr"
+                )
             } catch (_: Exception) {
                 null
             }
@@ -89,12 +110,23 @@ object QrAuthHelper {
         if (data.apkRepo.contains("/")) {
             AppUpdater.saveGithubRepo(context, data.apkRepo)
         }
-        val label = data.accountLabel.ifBlank { "Tài khoản QR (${data.channelId.take(10)})" }
+        val label = data.accountLabel.ifBlank { "Tài khoản QRBatch (${data.channelId.take(10)})" }
+        val normalizedProvider = when (data.provider.trim().lowercase()) {
+            "google" -> "google"
+            "password" -> "password"
+            else -> "qr"
+        }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_LOGGED_IN, true)
             .putString(KEY_ACCOUNT_LABEL, label)
+            .putString(KEY_AUTH_PROVIDER, normalizedProvider)
             .apply()
+    }
+
+    fun getAuthProvider(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_AUTH_PROVIDER, "password").orEmpty().ifBlank { "password" }
     }
 
     fun getAccountLabel(context: Context): String {
@@ -116,6 +148,7 @@ object QrAuthHelper {
             .edit()
             .putBoolean(KEY_LOGGED_IN, false)
             .remove(KEY_ACCOUNT_LABEL)
+            .remove(KEY_AUTH_PROVIDER)
             .apply()
         FirebaseSyncClient.saveChannelId(context, "")
     }

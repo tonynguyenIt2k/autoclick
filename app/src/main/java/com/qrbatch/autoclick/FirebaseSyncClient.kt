@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -39,6 +40,14 @@ object FirebaseSyncClient {
         val apkVersionName: String = "",
         val apkVersionCode: Int = 0,
         val apkDownloadUrl: String = ""
+    )
+
+    data class EmailAuthResult(
+        val success: Boolean,
+        val channelId: String = "",
+        val apkRepo: String = "",
+        val email: String = "",
+        val message: String = ""
     )
 
     fun getChannelId(context: Context): String {
@@ -357,6 +366,337 @@ object FirebaseSyncClient {
         } finally {
             conn?.disconnect()
         }
+    }
+
+    fun authenticateWithEmailPassword(
+        context: Context,
+        email: String,
+        password: String,
+        isSignUp: Boolean,
+        onResult: (EmailAuthResult) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val cleanEmail = email.trim()
+        val defaultRepo = AppUpdater.getGithubRepo(appCtx).trim()
+        executor.execute {
+            val res = performEmailPasswordAuth(cleanEmail, password, isSignUp, defaultRepo)
+            mainHandler.post { onResult(res) }
+        }
+    }
+
+    private fun performEmailPasswordAuth(
+        email: String,
+        password: String,
+        isSignUp: Boolean,
+        defaultRepo: String
+    ): EmailAuthResult {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val endpoint = if (isSignUp) "signUp" else "signInWithPassword"
+            val urlStr =
+                "https://identitytoolkit.googleapis.com/v1/accounts:$endpoint?key=$encodedKey"
+
+            val payload = JSONObject().apply {
+                put("email", email)
+                put("password", password)
+                put("returnSecureToken", true)
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 9000
+                readTimeout = 9000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(payload) }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            conn = null
+
+            if (code !in 200..299) {
+                val rawErr = try {
+                    JSONObject(body).optJSONObject("error")?.optString("message", "").orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                return EmailAuthResult(
+                    success = false,
+                    message = mapFirebaseAuthError(rawErr, isSignUp)
+                )
+            }
+
+            val root = JSONObject(body)
+            val idToken = root.optString("idToken", "").trim()
+            val uid = root.optString("localId", "").trim()
+            val signedEmail = root.optString("email", email).trim().ifBlank { email }
+
+            if (idToken.isEmpty() || uid.isEmpty()) {
+                return EmailAuthResult(
+                    success = false,
+                    message = "Không nhận được mã phiên xác thực từ Firebase."
+                )
+            }
+
+            fetchOrCreateUserSyncChannel(uid, idToken, signedEmail, defaultRepo)
+        } catch (e: Exception) {
+            val errMsg = e.message ?: "Không xác định"
+            EmailAuthResult(
+                success = false,
+                message = "Lỗi kết nối mạng: $errMsg"
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun mapFirebaseAuthError(rawCode: String, isSignUp: Boolean): String {
+        val code = rawCode.uppercase(Locale.US)
+        return when {
+            code.contains("INVALID_LOGIN_CREDENTIALS") ||
+                code.contains("EMAIL_NOT_FOUND") ||
+                code.contains("INVALID_PASSWORD") ->
+                "Email hoặc mật khẩu không chính xác."
+            code.contains("EMAIL_EXISTS") ->
+                "Email này đã được đăng ký. Hãy chuyển sang tab Đăng nhập."
+            code.contains("WEAK_PASSWORD") ->
+                "Mật khẩu quá yếu. Vui lòng nhập tối thiểu 6 ký tự."
+            code.contains("INVALID_EMAIL") ->
+                "Địa chỉ email không hợp lệ."
+            code.contains("OPERATION_NOT_ALLOWED") ->
+                "Chưa bật phương thức Email/Mật khẩu trong Firebase Console."
+            code.contains("TOO_MANY_ATTEMPTS") ->
+                "Thử quá nhiều lần. Vui lòng đợi ít phút rồi thử lại."
+            code.contains("USER_DISABLED") ->
+                "Tài khoản này đã bị vô hiệu hóa."
+            rawCode.isNotBlank() ->
+                (if (isSignUp) "Đăng ký thất bại: " else "Đăng nhập thất bại: ") + rawCode
+            else ->
+                if (isSignUp) "Không thể tạo tài khoản. Vui lòng thử lại." else "Không thể đăng nhập. Vui lòng thử lại."
+        }
+    }
+
+    private fun fetchOrCreateUserSyncChannel(
+        uid: String,
+        idToken: String,
+        email: String,
+        defaultRepo: String
+    ): EmailAuthResult {
+        var conn: HttpURLConnection? = null
+        try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedUid = URLEncoder.encode(uid, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val getUrl =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/workspaces/$encodedUid?key=$encodedKey"
+
+            conn = (URL(getUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Accept", "application/json")
+            }
+
+            val code = conn.responseCode
+            if (code == 200) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                conn = null
+                val fields = JSONObject(body).optJSONObject("fields")
+                if (fields != null) {
+                    val existingChannel = readString(fields, "syncChannelId", "")
+                    val existingRepo = readString(fields, "apkRepo", defaultRepo)
+                    if (QrAuthHelper.isValidChannelId(existingChannel)) {
+                        return EmailAuthResult(
+                            success = true,
+                            channelId = existingChannel,
+                            apkRepo = existingRepo,
+                            email = email,
+                            message = "Đăng nhập thành công!"
+                        )
+                    }
+                }
+            } else if (code != 404) {
+                conn.disconnect()
+                conn = null
+                return EmailAuthResult(
+                    success = false,
+                    message = "Không thể tải không gian đồng bộ trên Firebase (HTTP $code)."
+                )
+            } else {
+                conn.disconnect()
+                conn = null
+            }
+
+            // Brand-new account: create both /workspaces/{uid} and /syncChannels/{channelId} atomically
+            val newChannelId = generateRandomChannelId()
+            val safeRepo = defaultRepo.replace(Regex("[^a-zA-Z0-9_./-]"), "").take(120)
+            val commitUrl =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+
+            val defaultTapPoint = JSONObject().put(
+                "mapValue",
+                JSONObject().put(
+                    "fields",
+                    JSONObject().apply {
+                        put("id", JSONObject().put("stringValue", "tap-default-1"))
+                        put("label", JSONObject().put("stringValue", "Nút Xác nhận"))
+                        put("xPercent", JSONObject().put("doubleValue", 50.0))
+                        put("yPercent", JSONObject().put("doubleValue", 86.0))
+                        put("holdMs", JSONObject().put("integerValue", "60"))
+                        put("afterDelayMs", JSONObject().put("integerValue", "0"))
+                    }
+                )
+            )
+            val pointsArray = JSONObject().put(
+                "arrayValue",
+                JSONObject().put("values", JSONArray().put(defaultTapPoint))
+            )
+
+            val runnerConfigMap = JSONObject().put(
+                "mapValue",
+                JSONObject().put(
+                    "fields",
+                    JSONObject().apply {
+                        put("intervalMs", JSONObject().put("integerValue", "1200"))
+                        put("rowStep", JSONObject().put("integerValue", "1"))
+                        put("repeatByQuantity", JSONObject().put("booleanValue", true))
+                        put("qtyStep", JSONObject().put("integerValue", "1"))
+                        put("blankFlashMs", JSONObject().put("integerValue", "150"))
+                        put("formatMode", JSONObject().put("stringValue", "code_only"))
+                        put("delimiter", JSONObject().put("stringValue", "|"))
+                        put("loop", JSONObject().put("booleanValue", false))
+                        put("beepEnabled", JSONObject().put("booleanValue", true))
+                        put("qrSize", JSONObject().put("integerValue", "250"))
+                        put("errorCorrection", JSONObject().put("stringValue", "M"))
+                    }
+                )
+            )
+
+            val autoClickProfileMap = JSONObject().put(
+                "mapValue",
+                JSONObject().put(
+                    "fields",
+                    JSONObject().apply {
+                        put("screenWidth", JSONObject().put("integerValue", "1080"))
+                        put("screenHeight", JSONObject().put("integerValue", "2400"))
+                        put("syncWithQr", JSONObject().put("booleanValue", true))
+                        put("customIntervalMs", JSONObject().put("integerValue", "1200"))
+                        put("customTotalClicks", JSONObject().put("integerValue", "15"))
+                        put("startDelayMs", JSONObject().put("integerValue", "3000"))
+                        put("offsetAfterQrMs", JSONObject().put("integerValue", "250"))
+                        put("randomJitterPx", JSONObject().put("integerValue", "3"))
+                        put("points", pointsArray)
+                    }
+                )
+            )
+
+            val wsFields = JSONObject().apply {
+                put("ownerId", JSONObject().put("stringValue", uid))
+                put("syncChannelId", JSONObject().put("stringValue", newChannelId))
+                put("apkRepo", JSONObject().put("stringValue", safeRepo))
+                put("items", JSONObject().put("arrayValue", JSONObject()))
+                put("runnerConfig", runnerConfigMap)
+                put("autoClickProfile", autoClickProfileMap)
+            }
+
+            val chFields = JSONObject().apply {
+                put("ownerId", JSONObject().put("stringValue", uid))
+                put("intervalMs", JSONObject().put("integerValue", "1200"))
+                put("totalClicks", JSONObject().put("integerValue", "15"))
+                put("startDelayMs", JSONObject().put("integerValue", "3000"))
+                put("offsetAfterQrMs", JSONObject().put("integerValue", "250"))
+                put("randomJitterPx", JSONObject().put("integerValue", "3"))
+                put("screenWidth", JSONObject().put("integerValue", "1080"))
+                put("screenHeight", JSONObject().put("integerValue", "2400"))
+                put("productCount", JSONObject().put("integerValue", "0"))
+                put("rowStep", JSONObject().put("integerValue", "1"))
+                put("qtyStep", JSONObject().put("integerValue", "1"))
+                put("repeatByQuantity", JSONObject().put("booleanValue", true))
+                put("points", pointsArray)
+                put("apkRepo", JSONObject().put("stringValue", safeRepo))
+            }
+
+            val timestamps = JSONArray()
+                .put(JSONObject().put("fieldPath", "createdAt").put("setToServerValue", "REQUEST_TIME"))
+                .put(JSONObject().put("fieldPath", "updatedAt").put("setToServerValue", "REQUEST_TIME"))
+
+            val wsWrite = JSONObject().apply {
+                put(
+                    "update",
+                    JSONObject()
+                        .put("name", "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/workspaces/$uid")
+                        .put("fields", wsFields)
+                )
+                put("updateTransforms", timestamps)
+            }
+
+            val chWrite = JSONObject().apply {
+                put(
+                    "update",
+                    JSONObject()
+                        .put("name", "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$newChannelId")
+                        .put("fields", chFields)
+                )
+                put("updateTransforms", timestamps)
+            }
+
+            val commitBytes = JSONObject()
+                .put("writes", JSONArray().put(wsWrite).put(chWrite))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+
+            conn = (URL(commitUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 9000
+                readTimeout = 9000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(commitBytes) }
+
+            val commitCode = conn.responseCode
+            return if (commitCode in 200..299) {
+                EmailAuthResult(
+                    success = true,
+                    channelId = newChannelId,
+                    apkRepo = safeRepo,
+                    email = email,
+                    message = "Khởi tạo tài khoản & đăng nhập thành công!"
+                )
+            } else {
+                EmailAuthResult(
+                    success = false,
+                    message = "Không thể khởi tạo kênh đồng bộ trên Firebase (HTTP $commitCode)."
+                )
+            }
+        } catch (e: Exception) {
+            val errMsg = e.message ?: "Không xác định"
+            return EmailAuthResult(
+                success = false,
+                message = "Lỗi khởi tạo kênh đồng bộ: $errMsg"
+            )
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun generateRandomChannelId(): String {
+        val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val random = SecureRandom()
+        val sb = StringBuilder("qrb_")
+        repeat(20) {
+            sb.append(alphabet[random.nextInt(alphabet.length)])
+        }
+        return sb.toString()
     }
 
     private fun readInt(fields: JSONObject, key: String, fallback: Int): Int {
