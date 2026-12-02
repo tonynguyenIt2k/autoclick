@@ -1,10 +1,13 @@
 package com.qrbatch.autoclick
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -12,6 +15,7 @@ import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -19,8 +23,8 @@ import java.util.concurrent.Executors
 
 object AppUpdater {
 
-    const val CURRENT_VERSION_NAME = "1.8.0"
-    const val CURRENT_VERSION_CODE = 9
+    const val CURRENT_VERSION_NAME = "1.8.1"
+    const val CURRENT_VERSION_CODE = 10
     const val DEFAULT_GITHUB_REPO = "tonynguyenit2k/autoclick"
 
     private const val PREFS_NAME = "qrbatch_updater_prefs"
@@ -82,8 +86,11 @@ object AppUpdater {
 
             // 1. Check Firebase-synced release info first if provided
             if (fbDownloadUrl.startsWith("https://")) {
-                val fbNewer = (fbVersionCode > CURRENT_VERSION_CODE) ||
-                    (fbVersionName.isNotBlank() && compareVersions(fbVersionName, CURRENT_VERSION_NAME) > 0)
+                val fbNewer = if (fbVersionName.isNotBlank()) {
+                    compareVersions(fbVersionName, CURRENT_VERSION_NAME) > 0
+                } else {
+                    fbVersionCode > CURRENT_VERSION_CODE
+                }
                 if (fbNewer) {
                     bestInfo = UpdateInfo(
                         hasUpdate = true,
@@ -199,27 +206,33 @@ object AppUpdater {
 
         executor.execute {
             try {
-                val updatesDir = File(activity.cacheDir, "updates").apply { mkdirs() }
+                val extDownloads = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                val updatesDir = if (extDownloads != null) {
+                    extDownloads.apply { mkdirs() }
+                } else {
+                    File(activity.cacheDir, "updates").apply { mkdirs() }
+                }
                 val outFile = File(updatesDir, "QRBatch-AutoClick-update.apk")
                 if (outFile.exists()) outFile.delete()
 
-                var currentUrl = apkUrl
+                var currentUrl = apkUrl.trim()
                 var conn: HttpURLConnection? = null
                 var redirects = 0
 
-                while (redirects < 6) {
+                while (redirects < 10) {
                     conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         instanceFollowRedirects = false
-                        connectTimeout = 10000
-                        readTimeout = 20000
+                        connectTimeout = 15000
+                        readTimeout = 60000
+                        setRequestProperty("Accept", "application/octet-stream, */*")
                         setRequestProperty("User-Agent", "QRBatchAutoClick/$CURRENT_VERSION_NAME")
                     }
                     val code = conn.responseCode
                     if (code in 301..303 || code == 307 || code == 308) {
                         val nextLoc = conn.getHeaderField("Location") ?: break
                         conn.disconnect()
-                        currentUrl = nextLoc
+                        currentUrl = URL(URL(currentUrl), nextLoc).toString()
                         redirects++
                     } else {
                         break
@@ -235,7 +248,7 @@ object AppUpdater {
 
                 val totalBytes = activeConn.contentLengthLong
                 var downloaded = 0L
-                val buffer = ByteArray(8192)
+                val buffer = ByteArray(16384)
                 var lastPct = -1
 
                 activeConn.inputStream.use { input ->
@@ -253,9 +266,31 @@ object AppUpdater {
                                 }
                             }
                         }
+                        output.flush()
                     }
                 }
                 activeConn.disconnect()
+
+                if (!outFile.exists() || outFile.length() < 200_000L) {
+                    throw Exception("Tệp APK tải về chưa đầy đủ (${outFile.length()} bytes). Hãy thử lại hoặc tải bằng trình duyệt.")
+                }
+
+                // Verify APK starts with ZIP magic bytes ('P','K')
+                val header = ByteArray(2)
+                FileInputStream(outFile).use { it.read(header) }
+                if (header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
+                    throw Exception("Tệp tải về không phải định dạng .apk hợp lệ.")
+                }
+
+                val pkgInfo = try {
+                    @Suppress("DEPRECATION")
+                    activity.packageManager.getPackageArchiveInfo(outFile.absolutePath, 0)
+                } catch (_: Exception) {
+                    null
+                }
+                if (pkgInfo == null) {
+                    throw Exception("Không đọc được gói cài đặt APK. Hãy thử tải trực tiếp bằng trình duyệt.")
+                }
 
                 mainHandler.post {
                     try {
@@ -266,11 +301,38 @@ object AppUpdater {
                         )
                         val installIntent = Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(apkUri, "application/vnd.android.package-archive")
+                            clipData = ClipData.newRawUri("apk", apkUri)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        activity.startActivity(installIntent)
-                        onFinished(true, "Đã tải xong bản cập nhật!")
+                        try {
+                            @Suppress("DEPRECATION")
+                            val resList = activity.packageManager.queryIntentActivities(
+                                installIntent,
+                                PackageManager.MATCH_DEFAULT_ONLY
+                            )
+                            for (ri in resList) {
+                                activity.grantUriPermission(
+                                    ri.activityInfo.packageName,
+                                    apkUri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                            }
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            activity.startActivity(installIntent)
+                        } catch (_: Exception) {
+                            @Suppress("DEPRECATION")
+                            val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                                data = apkUri
+                                clipData = ClipData.newRawUri("apk", apkUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            activity.startActivity(fallbackIntent)
+                        }
+                        onFinished(true, "Đã tải xong bản cập nhật! Hãy bấm Cài đặt trên hộp thoại hệ thống.")
                     } catch (installErr: Exception) {
                         val errMsg = installErr.message ?: "Không mở được trình cài đặt."
                         onFinished(false, "Lỗi mở trình cài đặt: $errMsg")

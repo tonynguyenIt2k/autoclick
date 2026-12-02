@@ -11,11 +11,27 @@ android {
         applicationId = "com.qrbatch.autoclick"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.8.0"
+        versionCode = 10
+        versionName = "1.8.1"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val fixedKeystore = file("qrbatch-debug.p12")
+            if (fixedKeystore.exists()) {
+                storeFile = fixedKeystore
+                storeType = "PKCS12"
+                storePassword = "qrbatchdebug"
+                keyAlias = "qrbatchkey"
+                keyPassword = "qrbatchdebug"
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

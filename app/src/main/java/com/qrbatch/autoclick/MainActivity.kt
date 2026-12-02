@@ -2243,6 +2243,25 @@ class MainActivity : AppCompatActivity() {
                 isDownloadingUpdate = false
                 updateActionBtn.text = if (ok) "Mở cài đặt lại" else "Thử tải lại"
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                if (!ok && !isFinishing) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Cập nhật trong app gặp lỗi")
+                        .setMessage(
+                            "$msg\n\nMẹo: Nếu bạn đang nâng cấp từ bản cũ (< v1.8.1) bị khác chữ ký APK, hãy gỡ bản cũ 1 lần rồi tải cài bản mới bằng trình duyệt. Từ v1.8.1 trở đi chữ ký đã được cố định."
+                        )
+                        .setPositiveButton("Tải bằng trình duyệt") { _, _ ->
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl)))
+                            } catch (_: Exception) {
+                                Toast.makeText(this, "Không mở được trình duyệt.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNeutralButton("Thử lại") { _, _ ->
+                            startApkUpdateDownload()
+                        }
+                        .setNegativeButton("Đóng", null)
+                        .show()
+                }
             }
         )
     }
@@ -2265,11 +2284,12 @@ class MainActivity : AppCompatActivity() {
                 headerSyncBadge.setTextColor(Color.parseColor(pal.syncOkText))
                 headerSyncBadge.background = makeRoundedBg(pal.syncOkBg, 99f, pal.syncOkBorder)
 
-                if (res.apkDownloadUrl.startsWith("https://") &&
-                    (res.apkVersionCode > AppUpdater.CURRENT_VERSION_CODE ||
-                        (res.apkVersionName.isNotBlank() &&
-                            AppUpdater.compareVersions(res.apkVersionName, AppUpdater.CURRENT_VERSION_NAME) > 0))
-                ) {
+                val fbHasNewer = if (res.apkVersionName.isNotBlank()) {
+                    AppUpdater.compareVersions(res.apkVersionName, AppUpdater.CURRENT_VERSION_NAME) > 0
+                } else {
+                    res.apkVersionCode > AppUpdater.CURRENT_VERSION_CODE
+                }
+                if (res.apkDownloadUrl.startsWith("https://") && fbHasNewer) {
                     checkAppUpdate(
                         manual = false,
                         fbVersionName = res.apkVersionName,
