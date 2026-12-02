@@ -171,6 +171,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var firebaseStatusText: TextView
     private lateinit var rootFrame: FrameLayout
     private lateinit var mainDashboardContainer: LinearLayout
+    private lateinit var autoClickScrollView: ScrollView
+    private lateinit var accountSyncScrollView: ScrollView
+    private lateinit var launchCtaWrapper: LinearLayout
+    private lateinit var navAutoClickTab: LinearLayout
+    private lateinit var navAccountTab: LinearLayout
+    private lateinit var navAutoClickIcon: TextView
+    private lateinit var navAutoClickLabel: TextView
+    private lateinit var navAccountIcon: TextView
+    private lateinit var navAccountLabel: TextView
+    private var activeTabIndex = 0
     private var gateOverlay: FrameLayout? = null
     private var welcomeOverlay: LinearLayout? = null
     private lateinit var qrAccountStatusText: TextView
@@ -267,11 +277,18 @@ class MainActivity : AppCompatActivity() {
         }
         mainDashboardContainer = rootLayout
 
-        val scrollView = ScrollView(this).apply {
+        val pageHost = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
+            )
+        }
+
+        autoClickScrollView = ScrollView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             )
             isVerticalScrollBarEnabled = false
         }
@@ -324,6 +341,7 @@ class MainActivity : AppCompatActivity() {
             ).apply {
                 topMargin = dp(6f)
             }
+            setOnClickListener { switchMainTab(1) }
         }
 
         val subtitleLine = TextView(this).apply {
@@ -703,13 +721,79 @@ class MainActivity : AppCompatActivity() {
         timingCard.addView(pointRow)
         content.addView(timingCard)
 
-        // ============================================================
-        // CARD 3: ACCOUNT & WEB QR APPROVAL + FIREBASE SYNC
-        // ============================================================
-        val syncCard = makeCardContainer()
+        autoClickScrollView.addView(content)
+        pageHost.addView(autoClickScrollView)
 
-        syncCard.addView(TextView(this).apply {
-            text = "3. Tài khoản & Đồng bộ Web"
+        // ============================================================
+        // PAGE 2: DEDICATED ACCOUNT & WEB SYNC PAGE
+        // ============================================================
+        accountSyncScrollView = ScrollView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            isVerticalScrollBarEnabled = false
+            visibility = View.GONE
+        }
+
+        val accountContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16f), dp(16f), dp(16f), dp(24f))
+        }
+
+        val accHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16f) }
+        }
+        val accHeaderLeft = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(10f)
+            }
+        }
+        accHeaderLeft.addView(TextView(this).apply {
+            text = "Tài khoản & Đồng bộ"
+            textSize = 21f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.textPrimary))
+        })
+        accHeaderLeft.addView(TextView(this).apply {
+            text = "Quét QR đăng nhập cho Web và quản lý đồng bộ Firebase"
+            textSize = 12f
+            setTextColor(Color.parseColor(pal.textSecondary))
+            setPadding(0, dp(4f), 0, 0)
+            setLineSpacing(dp(2f).toFloat(), 1f)
+        })
+        val accHeaderActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val accThemeBtn = makeHeaderIconBtn(if (isDarkTheme) "☀" else "☾") {
+            saveInputsToConfig()
+            uiPrefs.edit().putBoolean("is_dark_mode", !isDarkTheme).apply()
+            recreate()
+        }
+        val accHelpBtn = makeHeaderIconBtn("?") {
+            showHelpDialog()
+        }.apply {
+            val lp = layoutParams as LinearLayout.LayoutParams
+            lp.leftMargin = dp(8f)
+            layoutParams = lp
+        }
+        accHeaderActions.addView(accThemeBtn)
+        accHeaderActions.addView(accHelpBtn)
+        accHeaderRow.addView(accHeaderLeft)
+        accHeaderRow.addView(accHeaderActions)
+        accountContent.addView(accHeaderRow)
+
+        // Card A: Account & Web QR Login Approval
+        val accountCard = makeCardContainer()
+        accountCard.addView(TextView(this).apply {
+            text = "1. Tài khoản & Đăng nhập Web"
             textSize = 15.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(pal.textPrimary))
@@ -718,16 +802,16 @@ class MainActivity : AppCompatActivity() {
 
         qrAccountStatusText = TextView(this).apply {
             text = "Chưa đăng nhập tài khoản"
-            textSize = 12f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(pal.summaryAccent))
-            setPadding(0, 0, 0, dp(10f))
+            setPadding(0, 0, 0, dp(12f))
         }
-        syncCard.addView(qrAccountStatusText)
+        accountCard.addView(qrAccountStatusText)
 
         scanQrLoginBtn = TextView(this).apply {
             text = "Quét QR đăng nhập cho Web"
-            textSize = 13.5f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
@@ -737,28 +821,30 @@ class MainActivity : AppCompatActivity() {
             ).apply { cornerRadius = dp(12f).toFloat() }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(46f)
-            ).apply { bottomMargin = dp(8f) }
+                dp(48f)
+            ).apply { bottomMargin = dp(10f) }
             setOnClickListener { launchQrLoginScanner() }
         }
-        syncCard.addView(scanQrLoginBtn)
+        accountCard.addView(scanQrLoginBtn)
 
         val googleCardBtn = makeGoogleSignInButton("Đổi sang tài khoản Google") {
             launchGoogleSignIn()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(44f)
+                dp(46f)
             ).apply { bottomMargin = dp(10f) }
         }
-        syncCard.addView(googleCardBtn)
+        accountCard.addView(googleCardBtn)
 
         logoutQrBtn = TextView(this).apply {
             text = "Đăng xuất tài khoản"
-            textSize = 12f
+            textSize = 12.5f
             typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#F87171"))
-            setPadding(0, 0, 0, dp(8f))
+            background = makeRoundedBg(pal.inputBg, 10f, "#7F1D1D")
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             visibility = View.GONE
             setOnClickListener {
                 if (FloatingControlService.isOverlayActive) {
@@ -771,17 +857,28 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this@MainActivity, "Đã đăng xuất tài khoản.", Toast.LENGTH_SHORT).show()
             }
         }
-        syncCard.addView(logoutQrBtn)
+        accountCard.addView(logoutQrBtn)
+        accountContent.addView(accountCard)
+
+        // Card B: Live Firebase Cloud Sync
+        val firebaseCard = makeCardContainer()
+        firebaseCard.addView(TextView(this).apply {
+            text = "2. Đồng bộ Firebase với Web"
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.textPrimary))
+            setPadding(0, 0, 0, dp(4f))
+        })
 
         firebaseStatusText = TextView(this).apply {
             text = "Đang chờ đồng bộ từ Firebase..."
             textSize = 12f
             setTextColor(Color.parseColor(pal.textSecondary))
-            setPadding(0, 0, 0, dp(8f))
+            setPadding(0, 0, 0, dp(10f))
         }
-        syncCard.addView(firebaseStatusText)
+        firebaseCard.addView(firebaseStatusText)
 
-        syncCard.addView(TextView(this).apply {
+        firebaseCard.addView(TextView(this).apply {
             text = "Mã kênh đồng bộ Firebase (tự gắn theo tài khoản)"
             textSize = 11.5f
             setTextColor(Color.parseColor(pal.textSecondary))
@@ -806,7 +903,7 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
-        syncCard.addView(channelInput)
+        firebaseCard.addView(channelInput)
 
         val checkTint = ColorStateList.valueOf(Color.parseColor("#3B82F6"))
 
@@ -824,7 +921,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        syncCard.addView(autoSyncCheck)
+        firebaseCard.addView(autoSyncCheck)
 
         keepPointsCheck = CheckBox(this).apply {
             text = "Giữ nguyên vị trí điểm chạm đã kéo trên máy"
@@ -837,7 +934,7 @@ class MainActivity : AppCompatActivity() {
                 FirebaseSyncClient.setKeepLocalPoints(this@MainActivity, checked)
             }
         }
-        syncCard.addView(keepPointsCheck)
+        firebaseCard.addView(keepPointsCheck)
 
         val fetchFirebaseBtn = TextView(this).apply {
             text = "Lấy dữ liệu từ Firebase ngay"
@@ -856,12 +953,21 @@ class MainActivity : AppCompatActivity() {
                 triggerFirebaseSync(forceApply = true, showToast = true)
             }
         }
-        syncCard.addView(fetchFirebaseBtn)
+        firebaseCard.addView(fetchFirebaseBtn)
+        accountContent.addView(firebaseCard)
 
-        syncCard.addView(makeDivider(topDp = 14f, bottomDp = 12f))
+        // Card C: Offline JSON Fallback Import
+        val jsonCard = makeCardContainer()
+        jsonCard.addView(TextView(this).apply {
+            text = "3. Nhập cấu hình JSON dự phòng"
+            textSize = 15.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(pal.textPrimary))
+            setPadding(0, 0, 0, dp(4f))
+        })
 
-        syncCard.addView(TextView(this).apply {
-            text = "Hoặc bấm “Chép JSON” trên web QRBatch rồi dán vào đây để cập nhật ngay nhịp chạy và tổng lượt chạm mới."
+        jsonCard.addView(TextView(this).apply {
+            text = "Khi không có mạng, bấm “Chép JSON” trên trang Tài khoản & Đồng bộ của web QRBatch rồi dán vào đây để cập nhật ngay nhịp chạy và tổng lượt chạm."
             textSize = 12f
             setTextColor(Color.parseColor(pal.textSecondary))
             setLineSpacing(dp(2f).toFloat(), 1f)
@@ -880,7 +986,7 @@ class MainActivity : AppCompatActivity() {
             background = makeRoundedBg(pal.inputBg, 12f, pal.inputBorder)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
         }
-        syncCard.addView(jsonPayloadInput)
+        jsonCard.addView(jsonPayloadInput)
 
         val jsonBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -932,28 +1038,20 @@ class MainActivity : AppCompatActivity() {
 
         jsonBtnRow.addView(pasteBtn)
         jsonBtnRow.addView(applyJsonBtn)
-        syncCard.addView(jsonBtnRow)
-        content.addView(syncCard)
+        jsonCard.addView(jsonBtnRow)
+        accountContent.addView(jsonCard)
 
-        scrollView.addView(content)
+        accountSyncScrollView.addView(accountContent)
+        pageHost.addView(accountSyncScrollView)
 
         // ============================================================
-        // STICKY BOTTOM CTA BAR
+        // STICKY LAUNCH CTA (Shown on Auto Click page)
         // ============================================================
-        val bottomBar = LinearLayout(this).apply {
+        launchCtaWrapper = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor(pal.bottomBarBg))
-            setPadding(dp(16f), dp(10f), dp(16f), dp(14f))
-            elevation = dp(10f).toFloat()
+            setBackgroundColor(Color.parseColor(pal.bg))
+            setPadding(dp(16f), dp(8f), dp(16f), dp(10f))
         }
-        bottomBar.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor(pal.bottomBarBorder))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(1f).coerceAtLeast(1)
-            ).apply { bottomMargin = dp(10f) }
-        })
-
         launchBtn = TextView(this).apply {
             textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -963,12 +1061,91 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
             setOnClickListener { handleBottomCtaClick() }
         }
-        bottomBar.addView(launchBtn)
+        launchCtaWrapper.addView(launchBtn)
 
-        rootLayout.addView(scrollView)
-        rootLayout.addView(bottomBar)
+        // ============================================================
+        // 2-TAB BOTTOM NAVIGATION BAR (Auto Click | Tài khoản & Đồng bộ)
+        // ============================================================
+        val bottomNavContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(pal.bottomBarBg))
+            elevation = dp(10f).toFloat()
+        }
+        bottomNavContainer.addView(View(this).apply {
+            setBackgroundColor(Color.parseColor(pal.bottomBarBorder))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1f).coerceAtLeast(1)
+            )
+        })
+
+        val navRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8f), dp(6f), dp(8f), dp(10f))
+        }
+
+        navAutoClickIcon = TextView(this).apply {
+            text = "⚡"
+            textSize = 17f
+            gravity = Gravity.CENTER
+        }
+        navAutoClickLabel = TextView(this).apply {
+            text = "Auto Click"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2f), 0, 0)
+        }
+        navAutoClickTab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48f)
+            setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(4f)
+            }
+            addView(navAutoClickIcon)
+            addView(navAutoClickLabel)
+            setOnClickListener { switchMainTab(0) }
+        }
+
+        navAccountIcon = TextView(this).apply {
+            text = "☁"
+            textSize = 17f
+            gravity = Gravity.CENTER
+        }
+        navAccountLabel = TextView(this).apply {
+            text = "Tài khoản & Đồng bộ"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2f), 0, 0)
+        }
+        navAccountTab = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48f)
+            setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(4f)
+            }
+            addView(navAccountIcon)
+            addView(navAccountLabel)
+            setOnClickListener { switchMainTab(1) }
+        }
+
+        navRow.addView(navAutoClickTab)
+        navRow.addView(navAccountTab)
+        bottomNavContainer.addView(navRow)
+
+        rootLayout.addView(pageHost)
+        rootLayout.addView(launchCtaWrapper)
+        rootLayout.addView(bottomNavContainer)
         rootFrame.addView(rootLayout)
         setContentView(rootFrame)
+
+        activeTabIndex = uiPrefs.getInt("active_tab_idx", 0)
+        switchMainTab(activeTabIndex)
 
         updateSummaryPreview()
         refreshPermissionBadges()
@@ -981,6 +1158,37 @@ class MainActivity : AppCompatActivity() {
         val hasSeenWelcome = uiPrefs.getBoolean("has_seen_welcome", false)
         if (!hasSeenWelcome && !QrAuthHelper.isLoggedIn(this)) {
             showWelcomeScreen()
+        }
+    }
+
+    private fun switchMainTab(tabIndex: Int) {
+        activeTabIndex = if (tabIndex == 1) 1 else 0
+        getSharedPreferences("qrbatch_ui_prefs", MODE_PRIVATE)
+            .edit()
+            .putInt("active_tab_idx", activeTabIndex)
+            .apply()
+
+        val isAutoClick = activeTabIndex == 0
+        autoClickScrollView.visibility = if (isAutoClick) View.VISIBLE else View.GONE
+        accountSyncScrollView.visibility = if (isAutoClick) View.GONE else View.VISIBLE
+        launchCtaWrapper.visibility = if (isAutoClick) View.VISIBLE else View.GONE
+
+        if (isAutoClick) {
+            navAutoClickTab.background = makeRoundedBg(pal.summaryBg, 12f, pal.summaryBorder)
+            navAutoClickIcon.setTextColor(Color.parseColor(pal.summaryAccent))
+            navAutoClickLabel.setTextColor(Color.parseColor(pal.summaryAccent))
+
+            navAccountTab.background = null
+            navAccountIcon.setTextColor(Color.parseColor(pal.textMuted))
+            navAccountLabel.setTextColor(Color.parseColor(pal.textSecondary))
+        } else {
+            navAutoClickTab.background = null
+            navAutoClickIcon.setTextColor(Color.parseColor(pal.textMuted))
+            navAutoClickLabel.setTextColor(Color.parseColor(pal.textSecondary))
+
+            navAccountTab.background = makeRoundedBg(pal.summaryBg, 12f, pal.summaryBorder)
+            navAccountIcon.setTextColor(Color.parseColor(pal.summaryAccent))
+            navAccountLabel.setTextColor(Color.parseColor(pal.summaryAccent))
         }
     }
 
