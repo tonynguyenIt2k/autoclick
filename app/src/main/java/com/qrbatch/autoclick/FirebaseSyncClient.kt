@@ -513,6 +513,13 @@ object FirebaseSyncClient {
                     val existingChannel = readString(fields, "syncChannelId", "")
                     val existingRepo = readString(fields, "apkRepo", defaultRepo)
                     if (QrAuthHelper.isValidChannelId(existingChannel)) {
+                        ensureSyncChannelMirrorsWorkspace(
+                            uid = uid,
+                            idToken = idToken,
+                            channelId = existingChannel,
+                            workspaceFields = fields,
+                            fallbackRepo = existingRepo
+                        )
                         return EmailAuthResult(
                             success = true,
                             channelId = existingChannel,
@@ -621,6 +628,9 @@ object FirebaseSyncClient {
                 put("repeatByQuantity", JSONObject().put("booleanValue", true))
                 put("points", pointsArray)
                 put("apkRepo", JSONObject().put("stringValue", safeRepo))
+                put("items", JSONObject().put("arrayValue", JSONObject()))
+                put("runnerConfig", runnerConfigMap)
+                put("autoClickProfile", autoClickProfileMap)
             }
 
             val timestamps = JSONArray()
@@ -686,6 +696,169 @@ object FirebaseSyncClient {
             )
         } finally {
             conn?.disconnect()
+        }
+    }
+
+    private fun ensureSyncChannelMirrorsWorkspace(
+        uid: String,
+        idToken: String,
+        channelId: String,
+        workspaceFields: JSONObject,
+        fallbackRepo: String
+    ) {
+        var checkConn: HttpURLConnection? = null
+        var commitConn: HttpURLConnection? = null
+        try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedCh = URLEncoder.encode(channelId, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val chGetUrl =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/syncChannels/$encodedCh?key=$encodedKey"
+
+            checkConn = (URL(chGetUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 7000
+                readTimeout = 7000
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = checkConn.responseCode
+            val existingFields = if (code == 200) {
+                val body = checkConn.inputStream.bufferedReader().use { it.readText() }
+                JSONObject(body).optJSONObject("fields")
+            } else {
+                null
+            }
+            checkConn.disconnect()
+            checkConn = null
+
+            val alreadyHasItems = existingFields != null && existingFields.has("items")
+            if (code == 200 && alreadyHasItems) {
+                return
+            }
+
+            // Mirror authoritative workspace items/config into syncChannels so Web QR Login always loads identical data
+            val itemsVal = workspaceFields.optJSONObject("items")
+                ?: JSONObject().put("arrayValue", JSONObject())
+            val itemsArr = itemsVal.optJSONObject("arrayValue")?.optJSONArray("values")
+            val itemCount = itemsArr?.length() ?: 0
+
+            val runnerMap = workspaceFields.optJSONObject("runnerConfig")
+            val runnerFields = runnerMap?.optJSONObject("mapValue")?.optJSONObject("fields")
+            val profileMap = workspaceFields.optJSONObject("autoClickProfile")
+            val profileFields = profileMap?.optJSONObject("mapValue")?.optJSONObject("fields")
+
+            val intervalMs = if (runnerFields != null) readLong(runnerFields, "intervalMs", 1200L) else 1200L
+            val rowStep = if (runnerFields != null) readInt(runnerFields, "rowStep", 1) else 1
+            val qtyStep = if (runnerFields != null) readInt(runnerFields, "qtyStep", 1) else 1
+            val repeatByQty = runnerFields?.optJSONObject("repeatByQuantity")?.optBoolean("booleanValue", true) ?: true
+
+            val startDelayMs = if (profileFields != null) readLong(profileFields, "startDelayMs", 3000L) else 3000L
+            val offsetAfterQrMs = if (profileFields != null) readLong(profileFields, "offsetAfterQrMs", 250L) else 250L
+            val randomJitterPx = if (profileFields != null) readInt(profileFields, "randomJitterPx", 3) else 3
+            val screenWidth = if (profileFields != null) readInt(profileFields, "screenWidth", 1080) else 1080
+            val screenHeight = if (profileFields != null) readInt(profileFields, "screenHeight", 2400) else 2400
+            val customTotal = if (profileFields != null) readInt(profileFields, "customTotalClicks", 15) else 15
+            val pointsVal = profileFields?.optJSONObject("points")
+                ?: existingFields?.optJSONObject("points")
+                ?: JSONObject().put(
+                    "arrayValue",
+                    JSONObject().put(
+                        "values",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "mapValue",
+                                JSONObject().put(
+                                    "fields",
+                                    JSONObject().apply {
+                                        put("id", JSONObject().put("stringValue", "tap-default-1"))
+                                        put("label", JSONObject().put("stringValue", "Nút Xác nhận"))
+                                        put("xPercent", JSONObject().put("doubleValue", 50.0))
+                                        put("yPercent", JSONObject().put("doubleValue", 86.0))
+                                        put("holdMs", JSONObject().put("integerValue", "60"))
+                                        put("afterDelayMs", JSONObject().put("integerValue", "0"))
+                                    }
+                                )
+                            )
+                        )
+                    )
+                )
+
+            val safeRepo = readString(workspaceFields, "apkRepo", fallbackRepo)
+                .replace(Regex("[^a-zA-Z0-9_./-]"), "")
+                .take(120)
+
+            val docPath = "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$channelId"
+            val writeObj = if (code == 404) {
+                val chFields = JSONObject().apply {
+                    put("ownerId", JSONObject().put("stringValue", uid))
+                    put("intervalMs", JSONObject().put("integerValue", intervalMs.coerceIn(200L, 60000L).toString()))
+                    put("totalClicks", JSONObject().put("integerValue", customTotal.coerceIn(1, 100000).toString()))
+                    put("startDelayMs", JSONObject().put("integerValue", startDelayMs.toString()))
+                    put("offsetAfterQrMs", JSONObject().put("integerValue", offsetAfterQrMs.toString()))
+                    put("randomJitterPx", JSONObject().put("integerValue", randomJitterPx.toString()))
+                    put("screenWidth", JSONObject().put("integerValue", screenWidth.toString()))
+                    put("screenHeight", JSONObject().put("integerValue", screenHeight.toString()))
+                    put("productCount", JSONObject().put("integerValue", itemCount.toString()))
+                    put("rowStep", JSONObject().put("integerValue", rowStep.toString()))
+                    put("qtyStep", JSONObject().put("integerValue", qtyStep.toString()))
+                    put("repeatByQuantity", JSONObject().put("booleanValue", repeatByQty))
+                    put("points", pointsVal)
+                    put("apkRepo", JSONObject().put("stringValue", safeRepo))
+                    put("items", itemsVal)
+                    if (runnerMap != null) put("runnerConfig", runnerMap)
+                    if (profileMap != null) put("autoClickProfile", profileMap)
+                }
+                val ts = JSONArray()
+                    .put(JSONObject().put("fieldPath", "createdAt").put("setToServerValue", "REQUEST_TIME"))
+                    .put(JSONObject().put("fieldPath", "updatedAt").put("setToServerValue", "REQUEST_TIME"))
+                JSONObject().apply {
+                    put("update", JSONObject().put("name", docPath).put("fields", chFields))
+                    put("updateTransforms", ts)
+                    put("currentDocument", JSONObject().put("exists", false))
+                }
+            } else {
+                val patchFields = JSONObject().apply {
+                    put("productCount", JSONObject().put("integerValue", itemCount.toString()))
+                    put("items", itemsVal)
+                    if (runnerMap != null) put("runnerConfig", runnerMap)
+                    if (profileMap != null) put("autoClickProfile", profileMap)
+                }
+                val maskPaths = JSONArray().put("productCount").put("items")
+                if (runnerMap != null) maskPaths.put("runnerConfig")
+                if (profileMap != null) maskPaths.put("autoClickProfile")
+                val ts = JSONArray()
+                    .put(JSONObject().put("fieldPath", "updatedAt").put("setToServerValue", "REQUEST_TIME"))
+                JSONObject().apply {
+                    put("update", JSONObject().put("name", docPath).put("fields", patchFields))
+                    put("updateMask", JSONObject().put("fieldPaths", maskPaths))
+                    put("updateTransforms", ts)
+                    put("currentDocument", JSONObject().put("exists", true))
+                }
+            }
+
+            val commitUrl =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+            val payload = JSONObject().put("writes", JSONArray().put(writeObj))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+
+            commitConn = (URL(commitUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $idToken")
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            commitConn.outputStream.use { it.write(payload) }
+            commitConn.responseCode
+        } catch (_: Exception) {
+            // Best-effort mirror; do not block login
+        } finally {
+            checkConn?.disconnect()
+            commitConn?.disconnect()
         }
     }
 

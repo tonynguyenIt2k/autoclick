@@ -23,8 +23,8 @@ import java.util.concurrent.Executors
 
 object AppUpdater {
 
-    const val CURRENT_VERSION_NAME = "1.8.1"
-    const val CURRENT_VERSION_CODE = 10
+    const val CURRENT_VERSION_NAME = "1.9.0"
+    const val CURRENT_VERSION_CODE = 11
     const val DEFAULT_GITHUB_REPO = "tonynguyenit2k/autoclick"
 
     private const val PREFS_NAME = "qrbatch_updater_prefs"
@@ -124,7 +124,7 @@ object AppUpdater {
     private fun fetchGithubLatest(repo: String): UpdateInfo? {
         if (!repo.contains("/")) return null
         var conn: HttpURLConnection? = null
-        return try {
+        val apiResult = try {
             val url = URL("https://api.github.com/repos/$repo/releases/latest")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -133,36 +133,80 @@ object AppUpdater {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "QRBatchAutoClick/$CURRENT_VERSION_NAME")
             }
-            if (conn.responseCode != 200) return null
+            if (conn.responseCode != 200) {
+                null
+            } else {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                val tag = json.optString("tag_name", "").trim()
+                val cleanVer = tag.removePrefix("v").removePrefix("V")
+                val notes = json.optString("body", "").trim()
+                val assets = json.optJSONArray("assets")
 
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name", "").trim()
-            val cleanVer = tag.removePrefix("v").removePrefix("V")
-            val notes = json.optString("body", "").trim()
-            val assets = json.optJSONArray("assets")
-
-            var apkUrl = ""
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name", "")
-                    val dl = asset.optString("browser_download_url", "")
-                    if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
-                        apkUrl = dl
-                        break
+                var apkUrl = ""
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        val name = asset.optString("name", "")
+                        val dl = asset.optString("browser_download_url", "")
+                        if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
+                            apkUrl = dl
+                            break
+                        }
                     }
                 }
+
+                if (apkUrl.isEmpty()) {
+                    null
+                } else {
+                    val isNewer = compareVersions(cleanVer, CURRENT_VERSION_NAME) > 0
+                    UpdateInfo(
+                        hasUpdate = isNewer,
+                        latestVersion = cleanVer.ifBlank { CURRENT_VERSION_NAME },
+                        downloadUrl = apkUrl,
+                        releaseNotes = notes,
+                        statusMessage = if (isNewer) {
+                            "Có phiên bản mới v$cleanVer (hiện tại v$CURRENT_VERSION_NAME)"
+                        } else {
+                            "Bạn đang dùng bản mới nhất (v$CURRENT_VERSION_NAME)."
+                        }
+                    )
+                }
             }
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+        return apiResult ?: fetchGithubLatestViaRedirect(repo)
+    }
 
-            if (apkUrl.isEmpty()) return null
-
+    private fun fetchGithubLatestViaRedirect(repo: String): UpdateInfo? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("https://github.com/$repo/releases/latest")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("User-Agent", "QRBatchAutoClick/$CURRENT_VERSION_NAME")
+            }
+            val code = conn.responseCode
+            val location = conn.getHeaderField("Location").orEmpty()
+            if (code !in 301..308 || !location.contains("/releases/tag/")) {
+                return null
+            }
+            val tag = location.substringAfter("/releases/tag/").substringBefore("?").substringBefore("#").trim()
+            if (tag.isEmpty()) return null
+            val cleanVer = tag.removePrefix("v").removePrefix("V")
+            val apkUrl = "https://github.com/$repo/releases/download/$tag/QRBatch-AutoClick.apk"
             val isNewer = compareVersions(cleanVer, CURRENT_VERSION_NAME) > 0
             UpdateInfo(
                 hasUpdate = isNewer,
                 latestVersion = cleanVer.ifBlank { CURRENT_VERSION_NAME },
                 downloadUrl = apkUrl,
-                releaseNotes = notes,
+                releaseNotes = "Phiên bản v$cleanVer đã phát hành trên GitHub Releases.",
                 statusMessage = if (isNewer) {
                     "Có phiên bản mới v$cleanVer (hiện tại v$CURRENT_VERSION_NAME)"
                 } else {
