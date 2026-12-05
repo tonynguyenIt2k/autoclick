@@ -382,7 +382,7 @@ object FirebaseSyncClient {
     ) {
         val appCtx = context.applicationContext
         val channelId = getChannelId(appCtx).trim()
-        if (!isValidChannelId(channelId)) {
+        if (!QrAuthHelper.isValidChannelId(channelId)) {
             if (onDone != null) {
                 mainHandler.post { onDone(false, 0L) }
             }
