@@ -13,6 +13,9 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var isRunning = false
     private var completedCycles = 0
+    private var currentRunId = ""
+    private var onCycleCompletedCallback: ((String, Int, Int) -> Unit)? = null
+    private var onStoppedCallback: ((String, Int) -> Unit)? = null
 
     interface StatusListener {
         fun onProgress(running: Boolean, completed: Int, total: Int)
@@ -47,23 +50,45 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
     fun isClicking(): Boolean = isRunning
 
-    fun startClicking() {
+    fun startClicking(
+        runId: String = "run_${System.currentTimeMillis()}",
+        initialDelayOverrideMs: Long? = null,
+        onCycleCompleted: ((String, Int, Int) -> Unit)? = null,
+        onStopped: ((String, Int) -> Unit)? = null
+    ) {
         val cfg = AutoClickConfig.current
         if (cfg.points.isEmpty()) return
 
-        stopClicking()
+        stopClicking(notifyStopCallback = false)
+        currentRunId = runId
+        onCycleCompletedCallback = onCycleCompleted
+        onStoppedCallback = onStopped
         isRunning = true
         completedCycles = 0
         notifyListener()
 
-        val initialWait = cfg.startDelayMs + cfg.offsetAfterQrMs
+        val initialWait = (initialDelayOverrideMs ?: (cfg.startDelayMs + cfg.offsetAfterQrMs))
+            .coerceAtLeast(0L)
         handler.postDelayed({ runCycle() }, initialWait)
     }
 
-    fun stopClicking() {
+    fun stopClicking(notifyStopCallback: Boolean = true) {
+        val wasRunning = isRunning
+        val finishedRunId = currentRunId
+        val finishedCycles = completedCycles
+        val stopCb = onStoppedCallback
+
         isRunning = false
         handler.removeCallbacksAndMessages(null)
+        onCycleCompletedCallback = null
+        onStoppedCallback = null
         notifyListener()
+
+        if (notifyStopCallback && wasRunning && finishedRunId.isNotBlank()) {
+            handler.post {
+                stopCb?.invoke(finishedRunId, finishedCycles)
+            }
+        }
     }
 
     private fun runCycle() {
@@ -91,8 +116,13 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 stopClicking()
                 return
             }
+            val nextStepIndex = completedCycles
+            val activeRunId = currentRunId
+            val totalCyclesNow = cfg.totalCycles
+            onCycleCompletedCallback?.invoke(activeRunId, nextStepIndex, totalCyclesNow)
+
             val elapsed = System.currentTimeMillis() - cycleStartMs
-            val waitRemaining = (cfg.intervalMs - elapsed).coerceAtLeast(50L)
+            val waitRemaining = (cfg.intervalMs - elapsed).coerceAtLeast(120L)
             handler.postDelayed({ runCycle() }, waitRemaining)
             return
         }

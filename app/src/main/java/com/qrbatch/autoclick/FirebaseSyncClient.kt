@@ -28,6 +28,7 @@ object FirebaseSyncClient {
     const val DEFAULT_CHANNEL_ID = ""
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val liveSignalExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     data class SyncResult(
@@ -363,6 +364,126 @@ object FirebaseSyncClient {
         } catch (e: Exception) {
             val errMsg = e.message ?: "Không xác định"
             Pair(false, "Lỗi kết nối mạng: $errMsg")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun publishLiveRunSignal(
+        context: Context,
+        runId: String,
+        action: String,
+        stepIndex: Int,
+        intervalMs: Long,
+        startDelayMs: Long,
+        offsetAfterQrMs: Long,
+        totalCycles: Int,
+        onDone: ((Boolean, Long) -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx).trim()
+        if (!isValidChannelId(channelId)) {
+            if (onDone != null) {
+                mainHandler.post { onDone(false, 0L) }
+            }
+            return
+        }
+
+        val cleanRunId = runId.replace(Regex("[^a-zA-Z0-9_-]"), "").take(48).ifBlank {
+            "run_${System.currentTimeMillis()}"
+        }
+        val safeAction = when (action) {
+            "start", "step", "stop" -> action
+            else -> "stop"
+        }
+        val safeStep = stepIndex.coerceIn(0, 100000)
+        val safeInterval = intervalMs.coerceIn(200L, 60000L)
+        val safeDelay = startDelayMs.coerceIn(0L, 60000L)
+        val safeOffset = offsetAfterQrMs.coerceIn(0L, 10000L)
+        val safeTotal = totalCycles.coerceIn(1, 100000)
+
+        liveSignalExecutor.execute {
+            val startedAt = System.currentTimeMillis()
+            val ok = sendLiveRunSignalCommit(
+                channelId = channelId,
+                runId = cleanRunId,
+                action = safeAction,
+                stepIndex = safeStep,
+                intervalMs = safeInterval,
+                startDelayMs = safeDelay,
+                offsetAfterQrMs = safeOffset,
+                totalCycles = safeTotal
+            )
+            val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+            if (onDone != null) {
+                mainHandler.post { onDone(ok, elapsed) }
+            }
+        }
+    }
+
+    private fun sendLiveRunSignalCommit(
+        channelId: String,
+        runId: String,
+        action: String,
+        stepIndex: Int,
+        intervalMs: Long,
+        startDelayMs: Long,
+        offsetAfterQrMs: Long,
+        totalCycles: Int
+    ): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+
+            val fieldsObj = JSONObject().apply {
+                put("runId", JSONObject().put("stringValue", runId))
+                put("action", JSONObject().put("stringValue", action))
+                put("stepIndex", JSONObject().put("integerValue", stepIndex.toString()))
+                put("intervalMs", JSONObject().put("integerValue", intervalMs.toString()))
+                put("startDelayMs", JSONObject().put("integerValue", startDelayMs.toString()))
+                put("offsetAfterQrMs", JSONObject().put("integerValue", offsetAfterQrMs.toString()))
+                put("totalCycles", JSONObject().put("integerValue", totalCycles.toString()))
+                put("source", JSONObject().put("stringValue", "android"))
+            }
+
+            val updateObj = JSONObject().apply {
+                put(
+                    "name",
+                    "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$channelId/live/run"
+                )
+                put("fields", fieldsObj)
+            }
+
+            val transformObj = JSONObject().apply {
+                put("fieldPath", "updatedAt")
+                put("setToServerValue", "REQUEST_TIME")
+            }
+
+            val writeObj = JSONObject().apply {
+                put("update", updateObj)
+                put("updateTransforms", JSONArray().put(transformObj))
+            }
+
+            val bodyBytes = JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 2500
+                readTimeout = 2500
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            conn.responseCode in 200..299
+        } catch (_: Exception) {
+            false
         } finally {
             conn?.disconnect()
         }

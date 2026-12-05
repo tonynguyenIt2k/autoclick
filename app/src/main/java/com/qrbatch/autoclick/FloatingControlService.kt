@@ -225,6 +225,8 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         }
         statusText = status
 
+        var isSyncStarting = false
+
         val toggleBtn = makeDockButton("▶ Chạy", "#2563EB", "#FFFFFF", minWidthDp = 64f, horizontalPadDp = 11f) {
             val svc = AutoClickAccessibilityService.instance
             if (svc == null) {
@@ -236,10 +238,86 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
                 return@makeDockButton
             }
             if (svc.isClicking()) {
+                isSyncStarting = false
                 svc.stopClicking()
-            } else {
-                syncMarkerCoordinates()
-                svc.startClicking()
+                return@makeDockButton
+            }
+            if (isSyncStarting) return@makeDockButton
+
+            syncMarkerCoordinates()
+            val cfg = AutoClickConfig.current
+            val runId = "run_${System.currentTimeMillis()}"
+            val hasChannel = FirebaseSyncClient.getChannelId(this@FloatingControlService).isNotBlank()
+
+            if (!hasChannel) {
+                svc.startClicking(runId = runId)
+                return@makeDockButton
+            }
+
+            isSyncStarting = true
+            playPauseBtn?.text = "⏳ Đồng bộ..."
+            playPauseBtn?.background = makeRoundedBg("#0284C7", 10f)
+
+            FirebaseSyncClient.publishLiveRunSignal(
+                context = this@FloatingControlService,
+                runId = runId,
+                action = "start",
+                stepIndex = 0,
+                intervalMs = cfg.intervalMs,
+                startDelayMs = cfg.startDelayMs,
+                offsetAfterQrMs = cfg.offsetAfterQrMs,
+                totalCycles = cfg.totalCycles
+            ) { syncedOk, rttMs ->
+                isSyncStarting = false
+                val activeSvc = AutoClickAccessibilityService.instance
+                if (activeSvc == null) {
+                    playPauseBtn?.text = "▶ Chạy"
+                    playPauseBtn?.background = makeRoundedBg("#2563EB", 10f)
+                    return@publishLiveRunSignal
+                }
+
+                val rttComp = if (syncedOk) (rttMs / 2L).coerceIn(0L, 400L) else 0L
+                val firstClickDelay = (cfg.startDelayMs - rttComp).coerceAtLeast(0L) + cfg.offsetAfterQrMs
+
+                if (syncedOk) {
+                    Toast.makeText(
+                        this@FloatingControlService,
+                        "Đã đồng bộ chạy cùng Web QRBatch!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+                activeSvc.startClicking(
+                    runId = runId,
+                    initialDelayOverrideMs = firstClickDelay,
+                    onCycleCompleted = { activeRunId, nextStep, total ->
+                        val stepMod = if (cfg.intervalMs >= 450L) 1 else 2
+                        if (nextStep % stepMod == 0) {
+                            FirebaseSyncClient.publishLiveRunSignal(
+                                context = this@FloatingControlService,
+                                runId = activeRunId,
+                                action = "step",
+                                stepIndex = nextStep,
+                                intervalMs = cfg.intervalMs,
+                                startDelayMs = cfg.startDelayMs,
+                                offsetAfterQrMs = cfg.offsetAfterQrMs,
+                                totalCycles = total
+                            )
+                        }
+                    },
+                    onStopped = { finishedRunId, doneCycles ->
+                        FirebaseSyncClient.publishLiveRunSignal(
+                            context = this@FloatingControlService,
+                            runId = finishedRunId,
+                            action = "stop",
+                            stepIndex = doneCycles,
+                            intervalMs = cfg.intervalMs,
+                            startDelayMs = cfg.startDelayMs,
+                            offsetAfterQrMs = cfg.offsetAfterQrMs,
+                            totalCycles = cfg.totalCycles
+                        )
+                    }
+                )
             }
         }
         playPauseBtn = toggleBtn
