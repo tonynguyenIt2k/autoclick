@@ -23,8 +23,8 @@ import java.util.concurrent.Executors
 
 object AppUpdater {
 
-    const val CURRENT_VERSION_NAME = "1.9.0"
-    const val CURRENT_VERSION_CODE = 11
+    const val CURRENT_VERSION_NAME = "1.9.1"
+    const val CURRENT_VERSION_CODE = 12
     const val DEFAULT_GITHUB_REPO = "tonynguyenit2k/autoclick"
 
     private const val PREFS_NAME = "qrbatch_updater_prefs"
@@ -38,7 +38,8 @@ object AppUpdater {
         val latestVersion: String = CURRENT_VERSION_NAME,
         val downloadUrl: String = "",
         val releaseNotes: String = "",
-        val statusMessage: String = ""
+        val statusMessage: String = "",
+        val assetSizeBytes: Long = 0L
     )
 
     fun getGithubRepo(context: Context): String {
@@ -144,6 +145,7 @@ object AppUpdater {
                 val assets = json.optJSONArray("assets")
 
                 var apkUrl = ""
+                var apkSizeBytes = 0L
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val asset = assets.optJSONObject(i) ?: continue
@@ -151,6 +153,7 @@ object AppUpdater {
                         val dl = asset.optString("browser_download_url", "")
                         if (name.endsWith(".apk", ignoreCase = true) && dl.startsWith("https://")) {
                             apkUrl = dl
+                            apkSizeBytes = asset.optLong("size", 0L)
                             break
                         }
                     }
@@ -169,7 +172,8 @@ object AppUpdater {
                             "Có phiên bản mới v$cleanVer (hiện tại v$CURRENT_VERSION_NAME)"
                         } else {
                             "Bạn đang dùng bản mới nhất (v$CURRENT_VERSION_NAME)."
-                        }
+                        },
+                        assetSizeBytes = apkSizeBytes
                     )
                 }
             }
@@ -220,23 +224,22 @@ object AppUpdater {
         }
     }
 
-    fun downloadAndInstallApk(
-        activity: Activity,
-        apkUrl: String,
-        onProgress: (Int) -> Unit,
-        onFinished: (Boolean, String) -> Unit
-    ) {
-        if (!apkUrl.startsWith("https://")) {
-            onFinished(false, "Liên kết APK không hợp lệ.")
-            return
-        }
+    fun formatMb(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        return String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
 
+    fun launchApkInstaller(activity: Activity, outFile: File): Pair<Boolean, String> {
+        if (!outFile.exists()) {
+            return Pair(false, "Không tìm thấy tệp APK đã tải. Vui lòng tải lại.")
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !activity.packageManager.canRequestPackageInstalls()
         ) {
             Toast.makeText(
                 activity,
-                "Hãy bật “Cho phép từ nguồn này” để cài bản cập nhật APK.",
+                "Hãy bật “Cho phép từ nguồn này” rồi quay lại bấm Cài đặt ngay.",
                 Toast.LENGTH_LONG
             ).show()
             val intent = Intent(
@@ -244,7 +247,63 @@ object AppUpdater {
                 Uri.parse("package:${activity.packageName}")
             )
             activity.startActivity(intent)
-            onFinished(false, "Cần cấp quyền cài đặt ứng dụng từ nguồn này rồi bấm cập nhật lại.")
+            return Pair(false, "Vui lòng bật quyền cài đặt từ nguồn này rồi bấm Cài đặt ngay.")
+        }
+
+        return try {
+            val apkUri = FileProvider.getUriForFile(
+                activity,
+                "${activity.packageName}.fileprovider",
+                outFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                clipData = ClipData.newRawUri("apk", apkUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                @Suppress("DEPRECATION")
+                val resList = activity.packageManager.queryIntentActivities(
+                    installIntent,
+                    PackageManager.MATCH_DEFAULT_ONLY
+                )
+                for (ri in resList) {
+                    activity.grantUriPermission(
+                        ri.activityInfo.packageName,
+                        apkUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                activity.startActivity(installIntent)
+            } catch (_: Exception) {
+                @Suppress("DEPRECATION")
+                val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = apkUri
+                    clipData = ClipData.newRawUri("apk", apkUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(fallbackIntent)
+            }
+            Pair(true, "Đã mở trình cài đặt hệ thống!")
+        } catch (installErr: Exception) {
+            val errMsg = installErr.message ?: "Không mở được trình cài đặt."
+            Pair(false, "Lỗi mở trình cài đặt: $errMsg")
+        }
+    }
+
+    fun downloadAndInstallApk(
+        activity: Activity,
+        apkUrl: String,
+        onProgress: (Int, Long, Long) -> Unit,
+        onFinished: (Boolean, File?, String) -> Unit
+    ) {
+        if (!apkUrl.startsWith("https://")) {
+            onFinished(false, null, "Liên kết APK không hợp lệ.")
             return
         }
 
@@ -294,6 +353,7 @@ object AppUpdater {
                 var downloaded = 0L
                 val buffer = ByteArray(16384)
                 var lastPct = -1
+                var lastEmitBytes = 0L
 
                 activeConn.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
@@ -302,12 +362,17 @@ object AppUpdater {
                             if (read <= 0) break
                             output.write(buffer, 0, read)
                             downloaded += read
-                            if (totalBytes > 0) {
-                                val pct = ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
-                                if (pct != lastPct) {
-                                    lastPct = pct
-                                    mainHandler.post { onProgress(pct) }
-                                }
+                            val pct = if (totalBytes > 0) {
+                                ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
+                            } else {
+                                0
+                            }
+                            if (pct != lastPct || downloaded - lastEmitBytes >= 65536L) {
+                                lastPct = pct
+                                lastEmitBytes = downloaded
+                                val snapDone = downloaded
+                                val snapTotal = if (totalBytes > 0) totalBytes else snapDone
+                                mainHandler.post { onProgress(pct, snapDone, snapTotal) }
                             }
                         }
                         output.flush()
@@ -336,56 +401,15 @@ object AppUpdater {
                     throw Exception("Không đọc được gói cài đặt APK. Hãy thử tải trực tiếp bằng trình duyệt.")
                 }
 
+                val finalSize = outFile.length()
                 mainHandler.post {
-                    try {
-                        val apkUri = FileProvider.getUriForFile(
-                            activity,
-                            "${activity.packageName}.fileprovider",
-                            outFile
-                        )
-                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                            setDataAndType(apkUri, "application/vnd.android.package-archive")
-                            clipData = ClipData.newRawUri("apk", apkUri)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        try {
-                            @Suppress("DEPRECATION")
-                            val resList = activity.packageManager.queryIntentActivities(
-                                installIntent,
-                                PackageManager.MATCH_DEFAULT_ONLY
-                            )
-                            for (ri in resList) {
-                                activity.grantUriPermission(
-                                    ri.activityInfo.packageName,
-                                    apkUri,
-                                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                )
-                            }
-                        } catch (_: Exception) {
-                        }
-                        try {
-                            activity.startActivity(installIntent)
-                        } catch (_: Exception) {
-                            @Suppress("DEPRECATION")
-                            val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                                data = apkUri
-                                clipData = ClipData.newRawUri("apk", apkUri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            activity.startActivity(fallbackIntent)
-                        }
-                        onFinished(true, "Đã tải xong bản cập nhật! Hãy bấm Cài đặt trên hộp thoại hệ thống.")
-                    } catch (installErr: Exception) {
-                        val errMsg = installErr.message ?: "Không mở được trình cài đặt."
-                        onFinished(false, "Lỗi mở trình cài đặt: $errMsg")
-                    }
+                    onProgress(100, finalSize, finalSize)
+                    onFinished(true, outFile, "Đã tải xong bản cập nhật!")
                 }
             } catch (e: Exception) {
                 val errMsg = e.message ?: "Không tải được tệp APK."
                 mainHandler.post {
-                    onFinished(false, "Tải cập nhật thất bại: $errMsg")
+                    onFinished(false, null, "Tải cập nhật thất bại: $errMsg")
                 }
             }
         }

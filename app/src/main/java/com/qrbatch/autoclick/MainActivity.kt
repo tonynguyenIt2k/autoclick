@@ -1,12 +1,14 @@
 package com.qrbatch.autoclick
 
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -22,7 +24,10 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.Window
+import android.view.WindowManager
 import android.widget.CheckBox
+import java.io.File
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -389,14 +394,17 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(4f), 0, dp(10f))
         }
         updateActionBtn = TextView(this).apply {
-            text = "Tải & Cập nhật ngay"
+            text = "Xem & Cập nhật ngay"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = makeRoundedBg(colPrimaryBtn, 12f)
+            background = makeRoundedBg(colPrimaryBtn, 14f)
             setPadding(dp(14f), dp(11f), dp(14f), dp(11f))
-            setOnClickListener { startApkUpdateDownload() }
+            setOnClickListener {
+                val info = pendingUpdate ?: return@setOnClickListener
+                showUpdateModal(info)
+            }
         }
         updateBannerCard.addView(updateTitleText)
         updateBannerCard.addView(updateNotesText)
@@ -2468,6 +2476,22 @@ class MainActivity : AppCompatActivity() {
         startFloatingOverlayNow()
     }
 
+    private var downloadedApkFile: File? = null
+    private var updateModalDialog: Dialog? = null
+    private var modalProgressBox: LinearLayout? = null
+    private var modalProgressStatusText: TextView? = null
+    private var modalProgressStatsText: TextView? = null
+    private var modalProgressFillView: View? = null
+    private var modalProgressTrackView: FrameLayout? = null
+    private var modalErrorBox: LinearLayout? = null
+    private var modalErrorText: TextView? = null
+    private var modalPrimaryBtn: TextView? = null
+    private var modalSecondaryBtn: TextView? = null
+    private var modalVersionPill: TextView? = null
+    private var lastDownloadPct: Int = 0
+    private var lastDownloadedBytes: Long = 0L
+    private var lastTotalBytes: Long = 0L
+
     private fun checkAppUpdate(
         manual: Boolean,
         fbVersionName: String = "",
@@ -2484,10 +2508,13 @@ class MainActivity : AppCompatActivity() {
             fbDownloadUrl = fbDownloadUrl
         ) { info ->
             if (info.hasUpdate && info.downloadUrl.isNotBlank()) {
+                if (pendingUpdate?.latestVersion != info.latestVersion) {
+                    downloadedApkFile = null
+                }
                 pendingUpdate = info
                 updateTitleText.text = "Có bản mới v${info.latestVersion} (hiện tại v${AppUpdater.CURRENT_VERSION_NAME})"
                 updateNotesText.text = info.releaseNotes.ifBlank {
-                    "Đã có bản APK mới trên GitHub Releases. Bấm để tải và cài đặt trực tiếp."
+                    "Đã có bản APK mới trên GitHub Releases. Bấm để xem và cập nhật trực tiếp."
                 }
                 updateBannerCard.visibility = View.VISIBLE
                 apkVersionStatusPill.text = "Có bản v${info.latestVersion}"
@@ -2496,12 +2523,7 @@ class MainActivity : AppCompatActivity() {
 
                 if (manual || promptedVersionName != info.latestVersion) {
                     promptedVersionName = info.latestVersion
-                    AlertDialog.Builder(this)
-                        .setTitle("Có bản cập nhật mới v${info.latestVersion}")
-                        .setMessage(updateNotesText.text)
-                        .setPositiveButton("Cập nhật ngay") { _, _ -> startApkUpdateDownload() }
-                        .setNegativeButton("Để sau", null)
-                        .show()
+                    showUpdateModal(info)
                 }
             } else {
                 apkVersionStatusPill.text = "Mới nhất"
@@ -2514,38 +2536,420 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun parseReleaseBullets(rawNotes: String): List<String> {
+        val cleaned = rawNotes
+            .replace("\r\n", "\n")
+            .split("\n")
+            .map { line ->
+                line.trim()
+                    .trimStart('#', '-', '*', '•', ' ', '\t')
+                    .replace("**", "")
+                    .trim()
+            }
+            .filter { it.isNotBlank() && !it.startsWith("http", ignoreCase = true) }
+            .take(4)
+
+        return if (cleaned.isNotEmpty()) {
+            cleaned
+        } else {
+            listOf(
+                "Tối ưu tốc độ chạm đa điểm ổn định hơn",
+                "Đồng bộ mượt mà mã QR & dữ liệu từ Web QRBatch",
+                "Cải thiện giao diện bo tròn và trải nghiệm người dùng"
+            )
+        }
+    }
+
+    private fun showUpdateModal(info: AppUpdater.UpdateInfo) {
+        if (isFinishing || isDestroyed) return
+        updateModalDialog?.dismiss()
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCancelable(true)
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = makeRoundedBg("#FFFFFF", 24f)
+            elevation = dp(18f).toFloat()
+            setPadding(dp(24f), dp(24f), dp(24f), dp(20f))
+        }
+
+        // Top 56dp Blue-50 Icon Tile (rounded-2xl)
+        val iconTile = FrameLayout(this).apply {
+            background = makeRoundedBg("#EFF6FF", 16f)
+            layoutParams = LinearLayout.LayoutParams(dp(56f), dp(56f)).apply {
+                bottomMargin = dp(16f)
+            }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_update)
+                setColorFilter(Color.parseColor("#2563EB"))
+                layoutParams = FrameLayout.LayoutParams(dp(28f), dp(28f), Gravity.CENTER)
+            })
+        }
+        card.addView(iconTile)
+
+        // Title: "Có bản cập nhật mới!"
+        card.addView(TextView(this).apply {
+            text = "Có bản cập nhật mới!"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#0F172A"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        })
+
+        // Version Pill: v1.8.1 → v1.9.1 (5.8 MB)
+        val sizeSuffix = if (info.assetSizeBytes > 0L) {
+            " (${AppUpdater.formatMb(info.assetSizeBytes)})"
+        } else if (lastTotalBytes > 0L) {
+            " (${AppUpdater.formatMb(lastTotalBytes)})"
+        } else {
+            ""
+        }
+        val verPill = TextView(this).apply {
+            text = "v${AppUpdater.CURRENT_VERSION_NAME} → v${info.latestVersion}$sizeSuffix"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#2563EB"))
+            background = makeRoundedBg("#EFF6FF", 99f)
+            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8f)
+                bottomMargin = dp(16f)
+            }
+        }
+        modalVersionPill = verPill
+        card.addView(verPill)
+
+        // Changelog Box: bg-slate-50 (#F8FAFC) rounded-2xl (16dp)
+        val notesCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeRoundedBg("#F8FAFC", 16f)
+            setPadding(dp(14f), dp(13f), dp(14f), dp(13f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(18f)
+            }
+        }
+        val bullets = parseReleaseBullets(info.releaseNotes)
+        bullets.forEachIndexed { idx, line ->
+            notesCard.addView(TextView(this).apply {
+                text = "• $line"
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#475569"))
+                setLineSpacing(dp(2f).toFloat(), 1.15f)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    if (idx > 0) topMargin = dp(6f)
+                }
+            })
+        }
+        card.addView(notesCard)
+
+        // Progress Section (smooth rounded bar right inside modal)
+        val progressBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (isDownloadingUpdate || downloadedApkFile != null) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(18f)
+            }
+        }
+
+        val progressHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8f)
+            }
+        }
+        val pStatus = TextView(this).apply {
+            text = if (downloadedApkFile != null) "Đã tải xong bản cập nhật" else "Đang tải bản cập nhật..."
+            textSize = 12f
+            setTextColor(Color.parseColor("#64748B"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val pStats = TextView(this).apply {
+            text = ""
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#334155"))
+        }
+        progressHeader.addView(pStatus)
+        progressHeader.addView(pStats)
+        progressBox.addView(progressHeader)
+
+        val track = FrameLayout(this).apply {
+            background = makeRoundedBg("#F1F5F9", 99f)
+            clipToOutline = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(10f)
+            )
+        }
+        val fill = View(this).apply {
+            background = makeRoundedBg("#2563EB", 99f)
+            layoutParams = FrameLayout.LayoutParams(
+                if (downloadedApkFile != null) FrameLayout.LayoutParams.MATCH_PARENT else dp(8f),
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        track.addView(fill)
+        progressBox.addView(track)
+
+        modalProgressBox = progressBox
+        modalProgressStatusText = pStatus
+        modalProgressStatsText = pStats
+        modalProgressTrackView = track
+        modalProgressFillView = fill
+        card.addView(progressBox)
+
+        // Inline Error Box (shown only on failure, with browser fallback)
+        val errBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeRoundedBg("#FEF2F2", 14f, "#FECACA")
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(14f)
+            }
+        }
+        val errTxt = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#B91C1C"))
+            setLineSpacing(dp(2f).toFloat(), 1.15f)
+        }
+        val browserLink = TextView(this).apply {
+            text = "Mở tải trực tiếp bằng trình duyệt →"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#2563EB"))
+            setPadding(0, dp(6f), 0, 0)
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl)))
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, "Không mở được trình duyệt.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        errBox.addView(errTxt)
+        errBox.addView(browserLink)
+        modalErrorBox = errBox
+        modalErrorText = errTxt
+        card.addView(errBox)
+
+        // Primary CTA Button (rounded-2xl, 48dp, #2563EB)
+        val primaryBtn = TextView(this).apply {
+            text = when {
+                downloadedApkFile != null -> "Cài đặt ngay"
+                isDownloadingUpdate -> "Đang tải xuống..."
+                else -> "Cập nhật ngay"
+            }
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = makeRoundedBg("#2563EB", 16f)
+            alpha = if (isDownloadingUpdate) 0.7f else 1f
+            isEnabled = !isDownloadingUpdate
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48f)
+            ).apply {
+                bottomMargin = dp(6f)
+            }
+            setOnClickListener {
+                val readyFile = downloadedApkFile
+                if (readyFile != null && readyFile.exists()) {
+                    val (launched, msg) = AppUpdater.launchApkInstaller(this@MainActivity, readyFile)
+                    if (!launched) {
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    startApkUpdateDownload()
+                }
+            }
+        }
+        modalPrimaryBtn = primaryBtn
+        card.addView(primaryBtn)
+
+        // Secondary Ghost Button: "Để sau"
+        val secondaryBtn = TextView(this).apply {
+            text = if (isDownloadingUpdate) "Ẩn (tiếp tục tải nền)" else "Để sau"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#64748B"))
+            background = makeRoundedBg("#00000000", 16f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44f)
+            )
+            setOnClickListener {
+                dialog.dismiss()
+            }
+        }
+        modalSecondaryBtn = secondaryBtn
+        card.addView(secondaryBtn)
+
+        dialog.setContentView(card)
+        dialog.window?.let { win ->
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            win.setDimAmount(0.55f)
+            val screenW = resources.displayMetrics.widthPixels
+            val targetW = minOf(screenW - dp(32f), dp(340f))
+            win.setLayout(targetW, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.setOnDismissListener {
+            if (updateModalDialog === dialog) {
+                updateModalDialog = null
+            }
+        }
+        updateModalDialog = dialog
+        dialog.show()
+
+        if (isDownloadingUpdate || downloadedApkFile != null) {
+            updateModalProgressUi(
+                pct = if (downloadedApkFile != null) 100 else lastDownloadPct,
+                doneBytes = lastDownloadedBytes,
+                totalBytes = lastTotalBytes.takeIf { it > 0L } ?: info.assetSizeBytes,
+                completed = downloadedApkFile != null
+            )
+        }
+    }
+
+    private fun updateModalProgressUi(
+        pct: Int,
+        doneBytes: Long,
+        totalBytes: Long,
+        completed: Boolean
+    ) {
+        val box = modalProgressBox ?: return
+        box.visibility = View.VISIBLE
+
+        modalProgressStatusText?.text = if (completed) {
+            "Đã tải xong bản cập nhật"
+        } else {
+            "Đang tải bản cập nhật..."
+        }
+
+        val statsLabel = if (totalBytes > 0L) {
+            val doneMb = String.format(java.util.Locale.US, "%.1f", doneBytes.toDouble() / (1024.0 * 1024.0))
+            val totalMb = String.format(java.util.Locale.US, "%.1f", totalBytes.toDouble() / (1024.0 * 1024.0))
+            "$pct% ($doneMb / $totalMb MB)"
+        } else {
+            "$pct%"
+        }
+        modalProgressStatsText?.text = statsLabel
+
+        val info = pendingUpdate
+        if (info != null && totalBytes > 0L) {
+            modalVersionPill?.text = "v${AppUpdater.CURRENT_VERSION_NAME} → v${info.latestVersion} (${AppUpdater.formatMb(totalBytes)})"
+        }
+
+        val track = modalProgressTrackView
+        val fill = modalProgressFillView
+        if (track != null && fill != null) {
+            track.post {
+                val trackW = track.width
+                if (trackW > 0) {
+                    val targetW = if (completed || pct >= 100) {
+                        trackW
+                    } else {
+                        ((trackW * pct.coerceIn(0, 100)) / 100f).toInt().coerceAtLeast(dp(10f))
+                    }
+                    fill.layoutParams = FrameLayout.LayoutParams(
+                        targetW,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                    fill.requestLayout()
+                }
+            }
+        }
+    }
+
     private fun startApkUpdateDownload() {
         val info = pendingUpdate ?: return
         if (isDownloadingUpdate) return
         isDownloadingUpdate = true
+        downloadedApkFile = null
+        lastDownloadPct = 0
+        lastDownloadedBytes = 0L
+        lastTotalBytes = info.assetSizeBytes
+
         updateActionBtn.text = "Đang tải bản v${info.latestVersion}..."
+        modalErrorBox?.visibility = View.GONE
+        modalPrimaryBtn?.apply {
+            text = "Đang tải xuống..."
+            alpha = 0.7f
+            isEnabled = false
+        }
+        modalSecondaryBtn?.text = "Ẩn (tiếp tục tải nền)"
+        updateModalProgressUi(0, 0L, info.assetSizeBytes, completed = false)
 
         AppUpdater.downloadAndInstallApk(
             activity = this,
             apkUrl = info.downloadUrl,
-            onProgress = { pct ->
+            onProgress = { pct, doneBytes, totalBytes ->
+                lastDownloadPct = pct
+                lastDownloadedBytes = doneBytes
+                lastTotalBytes = totalBytes
                 updateActionBtn.text = "Đang tải bản cập nhật... $pct%"
+                updateModalProgressUi(pct, doneBytes, totalBytes, completed = false)
             },
-            onFinished = { ok, msg ->
+            onFinished = { ok, apkFile, msg ->
                 isDownloadingUpdate = false
-                updateActionBtn.text = if (ok) "Mở cài đặt lại" else "Thử tải lại"
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                if (!ok && !isFinishing) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Cập nhật trong app gặp lỗi")
-                        .setMessage(
-                            "$msg\n\nNếu bạn nâng cấp từ bản cũ bị khác chữ ký APK, hãy gỡ bản cũ 1 lần rồi tải cài bản mới bằng trình duyệt."
-                        )
-                        .setPositiveButton("Tải bằng trình duyệt") { _, _ ->
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl)))
-                            } catch (_: Exception) {
-                                Toast.makeText(this, "Không mở được trình duyệt.", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .setNeutralButton("Thử lại") { _, _ -> startApkUpdateDownload() }
-                        .setNegativeButton("Đóng", null)
-                        .show()
+                if (ok && apkFile != null) {
+                    downloadedApkFile = apkFile
+                    lastDownloadPct = 100
+                    lastDownloadedBytes = apkFile.length()
+                    lastTotalBytes = apkFile.length()
+                    updateActionBtn.text = "Cài đặt ngay (v${info.latestVersion})"
+                    updateModalProgressUi(100, apkFile.length(), apkFile.length(), completed = true)
+                    modalPrimaryBtn?.apply {
+                        text = "Cài đặt ngay"
+                        alpha = 1f
+                        isEnabled = true
+                    }
+                    modalSecondaryBtn?.text = "Để sau"
+
+                    val (launched, installMsg) = AppUpdater.launchApkInstaller(this, apkFile)
+                    if (!launched) {
+                        Toast.makeText(this, installMsg, Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    updateActionBtn.text = "Thử tải lại"
+                    modalErrorText?.text = "$msg Nếu máy báo xung đột chữ ký, hãy tải bằng trình duyệt."
+                    modalErrorBox?.visibility = View.VISIBLE
+                    modalPrimaryBtn?.apply {
+                        text = "Thử tải lại"
+                        alpha = 1f
+                        isEnabled = true
+                    }
+                    modalSecondaryBtn?.text = "Để sau"
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
             }
         )
