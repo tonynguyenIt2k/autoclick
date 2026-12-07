@@ -79,6 +79,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accSwitch: SwitchCompat
     private lateinit var overlayStatusSubtitle: TextView
     private lateinit var overlaySwitch: SwitchCompat
+    private lateinit var bankingSafeBox: LinearLayout
+    private lateinit var autoDisableAccCheck: CheckBox
     private lateinit var restrictedHelpBox: LinearLayout
 
     private lateinit var lastSyncTimeLabel: TextView
@@ -444,10 +446,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(2f), 0, 0)
         }
         accSwitch = makeStyledSwitch()
-        accSwitch.setOnCheckedChangeListener { _, _ ->
+        accSwitch.setOnCheckedChangeListener { _, checked ->
             if (isSwitchSyncing) return@setOnCheckedChangeListener
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            refreshSystemStatusUi()
+            if (!checked && isAccessibilityEnabled()) {
+                disableAccessibilityForBanking()
+            } else {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                refreshSystemStatusUi()
+            }
         }
         sysCard.addView(
             makeSystemToggleRow(
@@ -456,7 +462,11 @@ class MainActivity : AppCompatActivity() {
                 subtitleView = accStatusSubtitle,
                 toggle = accSwitch
             ) {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                if (isAccessibilityEnabled()) {
+                    disableAccessibilityForBanking()
+                } else {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
             }
         )
 
@@ -480,13 +490,18 @@ class MainActivity : AppCompatActivity() {
                 )
                 refreshSystemStatusUi()
             } else if (checked && !FloatingControlService.isOverlayActive) {
-                startFloatingOverlayNow()
+                if (!isAccessibilityEnabled()) {
+                    refreshSystemStatusUi()
+                    promptEnableAccessibilityBeforeOverlay()
+                } else {
+                    startFloatingOverlayNow()
+                }
             } else if (!checked && FloatingControlService.isOverlayActive) {
                 stopService(Intent(this, FloatingControlService::class.java))
                 overlaySwitch.postDelayed({
                     refreshOverlayButtonState()
                     refreshSystemStatusUi()
-                }, 180)
+                }, 260)
             }
         }
         sysCard.addView(
@@ -509,6 +524,58 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        // Banking / MoMo Safe Mode toggle: auto-disable Accessibility when closing floating HUD
+        autoDisableAccCheck = CheckBox(this).apply {
+            text = "Tự tắt Trợ năng khi đóng bảng nổi (mở khóa Ngân hàng / MoMo)"
+            textSize = 12f
+            setTextColor(Color.parseColor(colInkMuted))
+            buttonTintList = ColorStateList.valueOf(Color.parseColor(colPrimaryBtn))
+            isChecked = AutoClickAccessibilityService.isAutoDisableForBankingEnabled(this@MainActivity)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10f) }
+            setOnCheckedChangeListener { _, checked ->
+                AutoClickAccessibilityService.setAutoDisableForBankingEnabled(this@MainActivity, checked)
+            }
+        }
+        sysCard.addView(autoDisableAccCheck)
+
+        // 1-tap Banking / MoMo unlock card (visible whenever Accessibility is ON)
+        bankingSafeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeRoundedBg(colEmeraldBg, 12f, "#8EE5BE")
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10f) }
+            addView(TextView(this@MainActivity).apply {
+                text = "Đang bật Trợ năng · Ngân hàng / MoMo có thể tạm chặn giao dịch"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(colEmeraldText))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Các app ngân hàng & MoMo chặn giao dịch khi có dịch vụ Trợ năng đang mở. Bấm nút dưới để tắt nhanh trong 1 chạm."
+                textSize = 11.5f
+                setTextColor(Color.parseColor(colEmeraldText))
+                setPadding(0, dp(3f), 0, dp(8f))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Tắt nhanh Trợ năng để dùng Ngân hàng / MoMo"
+                textSize = 12.5f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                background = makeRoundedBg(colEmeraldDot, 10f)
+                setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+                setOnClickListener { disableAccessibilityForBanking() }
+            })
+        }
+        sysCard.addView(bankingSafeBox)
+
         // Compact Xiaomi/Android 13+ helper (only visible when Accessibility not enabled)
         restrictedHelpBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -518,7 +585,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12f) }
+            ).apply { topMargin = dp(10f) }
             addView(TextView(this@MainActivity).apply {
                 text = "Bị chặn quyền Trợ năng trên Android 13+ / Xiaomi?"
                 textSize = 12f
@@ -1565,10 +1632,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateAccessGates() {
         val loggedIn = QrAuthHelper.isLoggedIn(this)
-        val hasOverlay = Settings.canDrawOverlays(this)
-        val hasAcc = isAccessibilityEnabled()
 
-        if (loggedIn && hasOverlay && hasAcc) {
+        // Only require login to enter the workspace.
+        // Do NOT force Accessibility ON at launch so banking apps & MoMo stay unlocked
+        // whenever the user only needs QR login, Firebase sync, or settings.
+        if (loggedIn) {
             gateOverlay?.let {
                 rootFrame.removeView(it)
                 gateOverlay = null
@@ -1578,11 +1646,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         mainWorkspaceFrame.visibility = View.GONE
-        val nextGate = if (!loggedIn) {
-            buildLoginGateOverlay()
-        } else {
-            buildPermissionGateOverlay(hasOverlay, hasAcc)
-        }
+        val nextGate = buildLoginGateOverlay()
 
         gateOverlay?.let { rootFrame.removeView(it) }
         gateOverlay = nextGate
@@ -2444,19 +2508,66 @@ class MainActivity : AppCompatActivity() {
         }, 200)
     }
 
+    private fun disableAccessibilityForBanking() {
+        if (FloatingControlService.isOverlayActive) {
+            stopService(Intent(this, FloatingControlService::class.java))
+        }
+        val svc = AutoClickAccessibilityService.instance
+        if (svc != null && svc.disableServiceSafely()) {
+            Toast.makeText(
+                this,
+                "Đã tắt Trợ năng! Bạn có thể dùng Ngân hàng & MoMo ngay bây giờ.",
+                Toast.LENGTH_LONG
+            ).show()
+            rootFrame.postDelayed({
+                refreshOverlayButtonState()
+                refreshSystemStatusUi()
+            }, 280)
+        } else {
+            Toast.makeText(
+                this,
+                "Hãy tắt QRBatch Auto Click trong mục Trợ năng để mở khóa Ngân hàng / MoMo.",
+                Toast.LENGTH_LONG
+            ).show()
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    }
+
+    private fun promptEnableAccessibilityBeforeOverlay() {
+        AlertDialog.Builder(this)
+            .setTitle("Bật Trợ năng để tự động chạm")
+            .setMessage(
+                "Android yêu cầu bật Trợ năng khi dùng Auto Click.\n\n" +
+                    "Mẹo an toàn Ngân hàng & MoMo: Khi bạn bấm dấu (✕) đóng bảng nổi, ứng dụng sẽ TỰ ĐỘNG TẮT Trợ năng để MoMo và app ngân hàng giao dịch bình thường."
+            )
+            .setNegativeButton("Để sau", null)
+            .setPositiveButton("Mở Cài đặt Trợ năng") { _, _ ->
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            .show()
+    }
+
     private fun handleBottomCtaClick() {
         if (FloatingControlService.isOverlayActive) {
+            val willAutoDisable = AutoClickAccessibilityService.isAutoDisableForBankingEnabled(this)
+            val msg = if (willAutoDisable) {
+                "Bảng điều khiển nổi sẽ đóng và Trợ năng sẽ tự động tắt để bạn dùng Ngân hàng / MoMo bình thường."
+            } else {
+                "Bảng điều khiển nổi và các điểm nhấp tự động trên màn hình sẽ tạm dừng."
+            }
             AlertDialog.Builder(this)
                 .setTitle("Tắt bảng điều khiển nổi?")
-                .setMessage("Bảng điều khiển nổi và các điểm nhấp tự động trên màn hình sẽ tạm dừng.")
+                .setMessage(msg)
                 .setNegativeButton("Hủy", null)
                 .setPositiveButton("Tắt ngay") { _, _ ->
                     stopService(Intent(this, FloatingControlService::class.java))
                     floatingLaunchBtn.postDelayed({
                         refreshOverlayButtonState()
                         refreshSystemStatusUi()
-                    }, 160)
-                    Toast.makeText(this, "Đã tắt bảng điều khiển nổi.", Toast.LENGTH_SHORT).show()
+                    }, 280)
+                    if (!willAutoDisable) {
+                        Toast.makeText(this, "Đã tắt bảng điều khiển nổi.", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 .show()
             return
@@ -2470,6 +2581,11 @@ class MainActivity : AppCompatActivity() {
                     Uri.parse("package:$packageName")
                 )
             )
+            return
+        }
+
+        if (!isAccessibilityEnabled()) {
+            promptEnableAccessibilityBeforeOverlay()
             return
         }
 
@@ -3085,12 +3201,17 @@ class MainActivity : AppCompatActivity() {
             systemStatusBadge.text = "Sẵn sàng"
             systemStatusBadge.setTextColor(Color.parseColor(colEmeraldText))
             systemStatusBadge.background = makeRoundedBg(colEmeraldBg, 99f)
+        } else if (!hasAcc) {
+            systemStatusBadge.text = "An toàn Ngân hàng"
+            systemStatusBadge.setTextColor(Color.parseColor(colPrimary))
+            systemStatusBadge.background = makeRoundedBg(colPrimaryFixed, 99f)
         } else {
-            systemStatusBadge.text = "Cần cấp quyền"
+            systemStatusBadge.text = "Cần quyền nổi"
             systemStatusBadge.setTextColor(Color.parseColor(colAmberText))
             systemStatusBadge.background = makeRoundedBg(colAmberBg, 99f, colAmberBorder)
         }
 
+        bankingSafeBox.visibility = if (hasAcc) View.VISIBLE else View.GONE
         restrictedHelpBox.visibility = if (hasAcc) View.GONE else View.VISIBLE
     }
 

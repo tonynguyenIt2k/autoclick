@@ -67,11 +67,21 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
 
     override fun onDestroy() {
         isOverlayActive = false
-        AutoClickAccessibilityService.instance?.stopClicking()
+        val svc = AutoClickAccessibilityService.instance
+        svc?.stopClicking()
         AutoClickAccessibilityService.statusListener = null
         controlBar?.let { runCatching { windowManager.removeView(it) } }
         floatingBubble?.let { runCatching { windowManager.removeView(it) } }
         clearMarkers()
+        if (svc != null && AutoClickAccessibilityService.isAutoDisableForBankingEnabled(this)) {
+            if (svc.disableServiceSafely()) {
+                Toast.makeText(
+                    applicationContext,
+                    "Đã tự tắt Trợ năng — Ngân hàng & MoMo hoạt động bình thường!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
         super.onDestroy()
     }
 

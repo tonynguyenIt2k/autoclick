@@ -2,6 +2,7 @@ package com.qrbatch.autoclick
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
@@ -22,11 +23,26 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val PREFS_NAME = "qrbatch_acc_prefs"
+        private const val KEY_AUTO_DISABLE_BANKING = "auto_disable_for_banking"
+
         @Volatile
         var instance: AutoClickAccessibilityService? = null
             private set
 
         var statusListener: StatusListener? = null
+
+        fun isAutoDisableForBankingEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_AUTO_DISABLE_BANKING, true)
+        }
+
+        fun setAutoDisableForBankingEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_AUTO_DISABLE_BANKING, enabled)
+                .apply()
+        }
     }
 
     override fun onServiceConnected() {
@@ -49,6 +65,17 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     fun isClicking(): Boolean = isRunning
+
+    fun disableServiceSafely(): Boolean {
+        stopClicking(notifyStopCallback = true)
+        return try {
+            if (instance === this) instance = null
+            disableSelf()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun startClicking(
         runId: String = "run_${System.currentTimeMillis()}",
