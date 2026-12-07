@@ -36,6 +36,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.journeyapps.barcodescanner.ScanContract
@@ -43,27 +44,93 @@ import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : AppCompatActivity() {
 
-    // Stitch Light Cobalt Design System Tokens
-    private val colBg = "#FAF8FF"
-    private val colSurfaceLow = "#F2F3FF"
-    private val colSurfaceCard = "#FFFFFF"
-    private val colOutline = "#C3C6D7"
-    private val colDivider = "#E2E7FF"
-    private val colInk = "#131B2E"
-    private val colInkMuted = "#434655"
-    private val colInkSubtle = "#737686"
-    private val colPrimary = "#004AC6"
-    private val colPrimaryBtn = "#2563EB"
-    private val colPrimaryFixed = "#DBE1FF"
-    private val colEmeraldBg = "#D8FCEB"
-    private val colEmeraldText = "#005236"
-    private val colEmeraldDot = "#006C49"
-    private val colAmberBg = "#FFF3DB"
-    private val colAmberBorder = "#F5D08A"
-    private val colAmberText = "#653E00"
-    private val colError = "#BA1A1A"
-    private val colErrorBg = "#FFDAD6"
-    private val colScannerDark = "#283044"
+    // Stitch Light / Obsidian Dark Cobalt Design System Tokens
+    private var isDarkMode = false
+    private var colBg = "#FAF8FF"
+    private var colSurfaceLow = "#F2F3FF"
+    private var colSurfaceCard = "#FFFFFF"
+    private var colOutline = "#C3C6D7"
+    private var colDivider = "#E2E7FF"
+    private var colInk = "#131B2E"
+    private var colInkMuted = "#434655"
+    private var colInkSubtle = "#737686"
+    private var colPrimary = "#004AC6"
+    private var colPrimaryBtn = "#2563EB"
+    private var colPrimaryFixed = "#DBE1FF"
+    private var colEmeraldBg = "#D8FCEB"
+    private var colEmeraldBorder = "#8EE5BE"
+    private var colEmeraldText = "#005236"
+    private var colEmeraldDot = "#006C49"
+    private var colAmberBg = "#FFF3DB"
+    private var colAmberBorder = "#F5D08A"
+    private var colAmberText = "#653E00"
+    private var colError = "#BA1A1A"
+    private var colErrorBg = "#FFDAD6"
+    private var colScannerDark = "#283044"
+    private var colInverseBtnBg = "#131B2E"
+
+    private fun applyThemePalette(dark: Boolean) {
+        isDarkMode = dark
+        if (dark) {
+            colBg = "#0B1120"
+            colSurfaceLow = "#172033"
+            colSurfaceCard = "#111827"
+            colOutline = "#2A364F"
+            colDivider = "#1F2A40"
+            colInk = "#F1F5F9"
+            colInkMuted = "#B6C2D9"
+            colInkSubtle = "#8494B2"
+            colPrimary = "#60A5FA"
+            colPrimaryBtn = "#3B82F6"
+            colPrimaryFixed = "#1E3258"
+            colEmeraldBg = "#0D2B22"
+            colEmeraldBorder = "#1B5E46"
+            colEmeraldText = "#6EE7B7"
+            colEmeraldDot = "#10B981"
+            colAmberBg = "#2C200E"
+            colAmberBorder = "#6B4A14"
+            colAmberText = "#FCD34D"
+            colError = "#F87171"
+            colErrorBg = "#3B1518"
+            colScannerDark = "#070B14"
+            colInverseBtnBg = "#2563EB"
+        } else {
+            colBg = "#FAF8FF"
+            colSurfaceLow = "#F2F3FF"
+            colSurfaceCard = "#FFFFFF"
+            colOutline = "#C3C6D7"
+            colDivider = "#E2E7FF"
+            colInk = "#131B2E"
+            colInkMuted = "#434655"
+            colInkSubtle = "#737686"
+            colPrimary = "#004AC6"
+            colPrimaryBtn = "#2563EB"
+            colPrimaryFixed = "#DBE1FF"
+            colEmeraldBg = "#D8FCEB"
+            colEmeraldBorder = "#8EE5BE"
+            colEmeraldText = "#005236"
+            colEmeraldDot = "#006C49"
+            colAmberBg = "#FFF3DB"
+            colAmberBorder = "#F5D08A"
+            colAmberText = "#653E00"
+            colError = "#BA1A1A"
+            colErrorBg = "#FFDAD6"
+            colScannerDark = "#283044"
+            colInverseBtnBg = "#131B2E"
+        }
+    }
+
+    private fun toggleThemeMode() {
+        val nextDark = !isDarkMode
+        getSharedPreferences("qrbatch_ui_prefs", MODE_PRIVATE)
+            .edit()
+            .putString("theme_mode", if (nextDark) "dark" else "light")
+            .apply()
+        AppCompatDelegate.setDefaultNightMode(
+            if (nextDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        )
+        recreate()
+    }
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var mainWorkspaceFrame: FrameLayout
@@ -181,13 +248,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val initialUiPrefs = getSharedPreferences("qrbatch_ui_prefs", MODE_PRIVATE)
+        val savedDark = initialUiPrefs.getString("theme_mode", "light") == "dark"
+        applyThemePalette(savedDark)
+        val desiredNightMode = if (savedDark) {
+            AppCompatDelegate.MODE_NIGHT_YES
+        } else {
+            AppCompatDelegate.MODE_NIGHT_NO
+        }
+        if (AppCompatDelegate.getDefaultNightMode() != desiredNightMode) {
+            AppCompatDelegate.setDefaultNightMode(desiredNightMode)
+        }
         super.onCreate(savedInstanceState)
 
         window.statusBarColor = Color.parseColor(colSurfaceCard)
         window.navigationBarColor = Color.parseColor(colBg)
         WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
+            isAppearanceLightStatusBars = !isDarkMode
+            isAppearanceLightNavigationBars = !isDarkMode
         }
 
         rootFrame = FrameLayout(this).apply {
@@ -285,6 +363,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor(colInk))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+
+        topBar.addView(makeThemeToggleBtn(marginRightDp = 8f))
 
         val quickQrBtn = FrameLayout(this).apply {
             background = makeRoundedBg(colSurfaceLow, 12f, colDivider)
@@ -544,7 +624,7 @@ class MainActivity : AppCompatActivity() {
         // 1-tap Banking / MoMo unlock card (visible whenever Accessibility is ON)
         bankingSafeBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeRoundedBg(colEmeraldBg, 12f, "#8EE5BE")
+            background = makeRoundedBg(colEmeraldBg, 12f, colEmeraldBorder)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -875,6 +955,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor(colInk))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        topBar.addView(makeThemeToggleBtn(marginRightDp = 8f))
+
         val flashQuickBtn = FrameLayout(this).apply {
             background = makeRoundedBg(colSurfaceLow, 12f, colDivider)
             layoutParams = LinearLayout.LayoutParams(dp(42f), dp(42f))
@@ -1129,8 +1211,35 @@ class MainActivity : AppCompatActivity() {
         profileCard.addView(keepPointsCheck)
         content.addView(profileCard)
 
-        // CARD 3: PHIÊN BẢN APK & HÀNH ĐỘNG
+        // CARD 3: GIAO DIỆN, PHIÊN BẢN APK & HÀNH ĐỘNG
         val apkCard = makeCardContainer()
+
+        val themeSubtitle = TextView(this).apply {
+            text = if (isDarkMode) "Đang bật chế độ tối (Dark Mode)" else "Đang dùng chế độ sáng (Light Mode)"
+            textSize = 12f
+            setTextColor(Color.parseColor(colInkMuted))
+            setPadding(0, dp(2f), 0, 0)
+        }
+        val darkModeSwitch = makeStyledSwitch().apply {
+            isChecked = isDarkMode
+            setOnCheckedChangeListener { _, checked ->
+                if (checked != isDarkMode) {
+                    toggleThemeMode()
+                }
+            }
+        }
+        apkCard.addView(
+            makeSystemToggleRow(
+                iconRes = if (isDarkMode) R.drawable.ic_moon else R.drawable.ic_sun,
+                title = "Chế độ tối (Dark Mode)",
+                subtitleView = themeSubtitle,
+                toggle = darkModeSwitch
+            ) {
+                toggleThemeMode()
+            }
+        )
+        apkCard.addView(makeDivider(topDp = 12f, bottomDp = 12f))
+
         val apkRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1197,7 +1306,7 @@ class MainActivity : AppCompatActivity() {
         val logoutBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = makeRoundedBg(colSurfaceCard, 12f, "#E6BA1A1A", 1.2f)
+            background = makeRoundedBg(colSurfaceCard, 12f, colError, 1.2f)
             isClickable = true
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
@@ -1338,7 +1447,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = makeRoundedBg(colInk, 12f)
+            background = makeRoundedBg(colInverseBtnBg, 12f)
             layoutParams = LinearLayout.LayoutParams(0, dp(42f), 0.9f).apply {
                 leftMargin = dp(10f)
             }
@@ -2024,6 +2133,14 @@ class MainActivity : AppCompatActivity() {
 
         scroll.addView(col)
         wrapper.addView(scroll)
+
+        val loginThemeBtn = makeThemeToggleBtn(marginRightDp = 0f).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(42f), dp(42f), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(14f)
+                rightMargin = dp(16f)
+            }
+        }
+        wrapper.addView(loginThemeBtn)
         return wrapper
     }
 
@@ -2117,7 +2234,7 @@ class MainActivity : AppCompatActivity() {
             background = makeRoundedBg(
                 if (hasOverlay) colEmeraldBg else colSurfaceLow,
                 12f,
-                if (hasOverlay) "#8EE5BE" else colOutline
+                if (hasOverlay) colEmeraldBorder else colOutline
             )
             setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
             layoutParams = LinearLayout.LayoutParams(
@@ -2164,7 +2281,7 @@ class MainActivity : AppCompatActivity() {
             background = makeRoundedBg(
                 if (hasAcc) colEmeraldBg else colSurfaceLow,
                 12f,
-                if (hasAcc) "#8EE5BE" else colOutline
+                if (hasAcc) colEmeraldBorder else colOutline
             )
             setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
             layoutParams = LinearLayout.LayoutParams(
@@ -2687,20 +2804,20 @@ class MainActivity : AppCompatActivity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = makeRoundedBg("#FFFFFF", 24f)
+            background = makeRoundedBg(colSurfaceCard, 24f, colOutline)
             elevation = dp(18f).toFloat()
             setPadding(dp(24f), dp(24f), dp(24f), dp(20f))
         }
 
-        // Top 56dp Blue-50 Icon Tile (rounded-2xl)
+        // Top 56dp Cobalt Icon Tile (rounded-2xl)
         val iconTile = FrameLayout(this).apply {
-            background = makeRoundedBg("#EFF6FF", 16f)
+            background = makeRoundedBg(colPrimaryFixed, 16f)
             layoutParams = LinearLayout.LayoutParams(dp(56f), dp(56f)).apply {
                 bottomMargin = dp(16f)
             }
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(R.drawable.ic_update)
-                setColorFilter(Color.parseColor("#2563EB"))
+                setColorFilter(Color.parseColor(colPrimary))
                 layoutParams = FrameLayout.LayoutParams(dp(28f), dp(28f), Gravity.CENTER)
             })
         }
@@ -2712,14 +2829,14 @@ class MainActivity : AppCompatActivity() {
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#0F172A"))
+            setTextColor(Color.parseColor(colInk))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         })
 
-        // Version Pill: v1.8.1 → v1.9.1 (5.8 MB)
+        // Version Pill: v1.9.3 → v1.9.4 (5.8 MB)
         val sizeSuffix = if (info.assetSizeBytes > 0L) {
             " (${AppUpdater.formatMb(info.assetSizeBytes)})"
         } else if (lastTotalBytes > 0L) {
@@ -2731,8 +2848,8 @@ class MainActivity : AppCompatActivity() {
             text = "v${AppUpdater.CURRENT_VERSION_NAME} → v${info.latestVersion}$sizeSuffix"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#2563EB"))
-            background = makeRoundedBg("#EFF6FF", 99f)
+            setTextColor(Color.parseColor(colPrimary))
+            background = makeRoundedBg(colPrimaryFixed, 99f)
             setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2745,10 +2862,10 @@ class MainActivity : AppCompatActivity() {
         modalVersionPill = verPill
         card.addView(verPill)
 
-        // Changelog Box: bg-slate-50 (#F8FAFC) rounded-2xl (16dp)
+        // Changelog Box
         val notesCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeRoundedBg("#F8FAFC", 16f)
+            background = makeRoundedBg(colSurfaceLow, 16f, colDivider)
             setPadding(dp(14f), dp(13f), dp(14f), dp(13f))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2762,7 +2879,7 @@ class MainActivity : AppCompatActivity() {
             notesCard.addView(TextView(this).apply {
                 text = "• $line"
                 textSize = 12.5f
-                setTextColor(Color.parseColor("#475569"))
+                setTextColor(Color.parseColor(colInkMuted))
                 setLineSpacing(dp(2f).toFloat(), 1.15f)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2799,21 +2916,21 @@ class MainActivity : AppCompatActivity() {
         val pStatus = TextView(this).apply {
             text = if (downloadedApkFile != null) "Đã tải xong bản cập nhật" else "Đang tải bản cập nhật..."
             textSize = 12f
-            setTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor(colInkMuted))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val pStats = TextView(this).apply {
             text = ""
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#334155"))
+            setTextColor(Color.parseColor(colInk))
         }
         progressHeader.addView(pStatus)
         progressHeader.addView(pStats)
         progressBox.addView(progressHeader)
 
         val track = FrameLayout(this).apply {
-            background = makeRoundedBg("#F1F5F9", 99f)
+            background = makeRoundedBg(colDivider, 99f)
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -2821,7 +2938,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         val fill = View(this).apply {
-            background = makeRoundedBg("#2563EB", 99f)
+            background = makeRoundedBg(colPrimaryBtn, 99f)
             layoutParams = FrameLayout.LayoutParams(
                 if (downloadedApkFile != null) FrameLayout.LayoutParams.MATCH_PARENT else dp(8f),
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -2840,7 +2957,7 @@ class MainActivity : AppCompatActivity() {
         // Inline Error Box (shown only on failure, with browser fallback)
         val errBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeRoundedBg("#FEF2F2", 14f, "#FECACA")
+            background = makeRoundedBg(colErrorBg, 14f, colError)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -2852,14 +2969,14 @@ class MainActivity : AppCompatActivity() {
         }
         val errTxt = TextView(this).apply {
             textSize = 11.5f
-            setTextColor(Color.parseColor("#B91C1C"))
+            setTextColor(Color.parseColor(colError))
             setLineSpacing(dp(2f).toFloat(), 1.15f)
         }
         val browserLink = TextView(this).apply {
             text = "Mở tải trực tiếp bằng trình duyệt →"
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#2563EB"))
+            setTextColor(Color.parseColor(colPrimary))
             setPadding(0, dp(6f), 0, 0)
             setOnClickListener {
                 try {
@@ -2875,7 +2992,7 @@ class MainActivity : AppCompatActivity() {
         modalErrorText = errTxt
         card.addView(errBox)
 
-        // Primary CTA Button (rounded-2xl, 48dp, #2563EB)
+        // Primary CTA Button (rounded-2xl, 48dp)
         val primaryBtn = TextView(this).apply {
             text = when {
                 downloadedApkFile != null -> "Cài đặt ngay"
@@ -2886,7 +3003,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = makeRoundedBg("#2563EB", 16f)
+            background = makeRoundedBg(colPrimaryBtn, 16f)
             alpha = if (isDownloadingUpdate) 0.7f else 1f
             isEnabled = !isDownloadingUpdate
             layoutParams = LinearLayout.LayoutParams(
@@ -2916,7 +3033,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor(colInkMuted))
             background = makeRoundedBg("#00000000", 16f)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -3471,6 +3588,24 @@ class MainActivity : AppCompatActivity() {
             background = makeRoundedBg(colSurfaceCard, 12f, colOutline, 1.1f)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeThemeToggleBtn(marginRightDp: Float = 0f): FrameLayout {
+        return FrameLayout(this).apply {
+            background = makeRoundedBg(colSurfaceLow, 12f, colDivider)
+            layoutParams = LinearLayout.LayoutParams(dp(42f), dp(42f)).apply {
+                if (marginRightDp > 0f) rightMargin = dp(marginRightDp)
+            }
+            isClickable = true
+            isFocusable = true
+            contentDescription = if (isDarkMode) "Chuyển sang chế độ sáng" else "Chuyển sang chế độ tối"
+            setOnClickListener { toggleThemeMode() }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(if (isDarkMode) R.drawable.ic_sun else R.drawable.ic_moon)
+                setColorFilter(Color.parseColor(if (isDarkMode) "#FBBF24" else colPrimary))
+                layoutParams = FrameLayout.LayoutParams(dp(20f), dp(20f), Gravity.CENTER)
+            })
         }
     }
 

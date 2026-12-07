@@ -17,7 +17,7 @@ data class AutoClickConfig(
     var offsetAfterQrMs: Long = 250L,
     var randomJitterPx: Int = 3,
     val points: MutableList<TapPoint> = mutableListOf(
-            TapPoint(label = "Nút Xác nhận", x = 496f, y = 2052f, holdMs = 60L, afterDelayMs = 0L)
+            TapPoint(label = "Nút Xác nhận", x = 568f, y = 1512f, holdMs = 60L, afterDelayMs = 0L)
     )
 ) {
     companion object {
