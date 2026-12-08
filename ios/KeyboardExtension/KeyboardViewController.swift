@@ -561,7 +561,6 @@ final class KeyboardViewController: UIInputViewController {
         returnKeyButton.layer.borderColor = p.outlineVariant.cgColor
         returnKeyButton.tintColor = p.onSurfaceVariant
 
-        // Delay Picker Overlay Theme
         delayOverlayBackdrop.backgroundColor = dark ? UIColor.black.withAlphaComponent(0.55) : UIColor.black.withAlphaComponent(0.22)
         delayOverlayCard.backgroundColor = p.background
         delayOverlayCard.layer.borderColor = p.outlineVariant.cgColor
@@ -599,7 +598,6 @@ final class KeyboardViewController: UIInputViewController {
         cursorIndex = min(max(0, store.getCursor()), queue.count)
     }
 
-    // MARK: Actions
     @objc private func handleSyncTap() {
         triggerKeyboardSync(silent: false)
     }
@@ -614,7 +612,6 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
-        // Fallback for free sideloads without App Group: pick up channel ID from clipboard if needed
         if store.getChannelId().isEmpty, let clip = UIPasteboard.general.string,
            let extracted = store.extractChannelId(from: clip) {
             store.saveChannelId(extracted)
@@ -622,7 +619,7 @@ final class KeyboardViewController: UIInputViewController {
 
         let channel = store.getChannelId()
         if channel.isEmpty {
-            statusMessage = "Sao chép mã kênh (qrb_...) rồi bấm Đồng bộ"
+            statusMessage = "Mở app QRBatch đăng nhập hoặc sao chép mã kênh qrb_..."
             refreshUI()
             return
         }
@@ -758,7 +755,6 @@ final class KeyboardViewController: UIInputViewController {
         refreshUI()
     }
 
-    // MARK: Auto-Fire Loop
     private func startAutoFire() {
         reloadFromStore()
         guard !queue.isEmpty else {

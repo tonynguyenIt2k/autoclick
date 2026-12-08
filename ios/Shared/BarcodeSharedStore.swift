@@ -14,6 +14,13 @@ struct ScanStepEntry: Equatable {
     let totalForProduct: Int
 }
 
+struct QrAccountPayload: Equatable {
+    let channelId: String
+    let githubRepo: String
+    let accountLabel: String
+    let provider: String
+}
+
 enum BarcodeSubmitMode: String, CaseIterable {
     case enter = "enter"
     case tab = "tab"
@@ -83,6 +90,9 @@ final class BarcodeSharedStore {
 
     static let appGroupId = "group.com.qrbatch.keyboard"
     static let defaultChannelId = "qrb_umdJ5Ulx4GBdGQ4W5nB9"
+    static let defaultGithubRepo = "tonynguyenit2k/autoclick"
+    static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
+    static let currentVersionName = "1.10.0"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"
@@ -97,6 +107,13 @@ final class BarcodeSharedStore {
     private let keySubmitMode = "qrbatch_submit_mode"
     private let keyThemeMode = "qrbatch_theme_mode"
     private let keyLastSyncTime = "qrbatch_last_sync_time"
+
+    // Account & onboarding keys
+    private let keyLoggedIn = "qrbatch_logged_in"
+    private let keyAccountLabel = "qrbatch_account_label"
+    private let keyAuthProvider = "qrbatch_auth_provider"
+    private let keyGithubRepo = "qrbatch_github_repo"
+    private let keyHasSeenWelcome = "qrbatch_has_seen_welcome"
 
     private var stores: [UserDefaults] {
         var list: [UserDefaults] = []
@@ -116,6 +133,15 @@ final class BarcodeSharedStore {
         return nil
     }
 
+    private func readBool(_ key: String) -> Bool {
+        for store in stores {
+            if store.object(forKey: key) != nil {
+                return store.bool(forKey: key)
+            }
+        }
+        return false
+    }
+
     private func writeToAll(_ block: (UserDefaults) -> Void) {
         for store in stores {
             block(store)
@@ -130,33 +156,168 @@ final class BarcodeSharedStore {
         return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
-    func extractChannelId(from raw: String) -> String? {
+    func isValidWebSessionId(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("qrs_"), trimmed.count >= 24, trimmed.count <= 64 else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    func parseWebLoginSessionId(from raw: String) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if isValidWebSessionId(text) { return text }
+        if text.hasPrefix("qrbatch://weblogin") || text.contains("weblogin") {
+            if let comps = URLComponents(string: text), let items = comps.queryItems {
+                for name in ["s", "session"] {
+                    if let val = items.first(where: { $0.name == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       isValidWebSessionId(val) {
+                        return val
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    func parseQrPayload(from raw: String) -> QrAccountPayload? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+
         if isValidChannelId(trimmed) {
-            return trimmed
+            return QrAccountPayload(channelId: trimmed, githubRepo: "", accountLabel: "", provider: "qr")
         }
+
         if let comps = URLComponents(string: trimmed), let items = comps.queryItems {
+            var foundChannel: String?
             for name in ["c", "channel", "channelId"] {
                 if let val = items.first(where: { $0.name == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
                    isValidChannelId(val) {
-                    return val
+                    foundChannel = val
+                    break
                 }
             }
+            if let ch = foundChannel {
+                let repo = items.first(where: { $0.name == "r" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let label = items.first(where: { $0.name == "n" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawProv = (items.first(where: { $0.name == "provider" })?.value ?? "qr").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let prov = (rawProv == "google") ? "google" : "qr"
+                return QrAccountPayload(channelId: ch, githubRepo: repo, accountLabel: String(label.prefix(80)), provider: prov)
+            }
         }
+
         if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var foundChannel: String?
             for key in ["c", "channelId", "syncChannelId"] {
                 if let val = obj[key] as? String, isValidChannelId(val) {
-                    return val.trimmingCharacters(in: .whitespacesAndNewlines)
+                    foundChannel = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                    break
                 }
             }
+            if let ch = foundChannel {
+                let repo = ((obj["r"] as? String) ?? (obj["apkRepo"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = ((obj["n"] as? String) ?? (obj["accountLabel"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawProv = ((obj["provider"] as? String) ?? "qr").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let prov = (rawProv == "google") ? "google" : "qr"
+                return QrAccountPayload(channelId: ch, githubRepo: repo, accountLabel: String(label.prefix(80)), provider: prov)
+            }
         }
+
         if let range = trimmed.range(of: "qrb_[A-Za-z0-9_-]{12,60}", options: .regularExpression) {
             let match = String(trimmed[range])
-            if isValidChannelId(match) { return match }
+            if isValidChannelId(match) {
+                return QrAccountPayload(channelId: match, githubRepo: "", accountLabel: "", provider: "qr")
+            }
         }
         return nil
+    }
+
+    func extractChannelId(from raw: String) -> String? {
+        return parseQrPayload(from: raw)?.channelId
+    }
+
+    // MARK: Account & Onboarding State
+    func hasSeenWelcome() -> Bool {
+        return readBool(keyHasSeenWelcome)
+    }
+
+    func setHasSeenWelcome(_ seen: Bool) {
+        writeToAll { $0.set(seen, forKey: keyHasSeenWelcome) }
+    }
+
+    func isLoggedIn() -> Bool {
+        let flag = readBool(keyLoggedIn)
+        let ch = getChannelId()
+        return flag && isValidChannelId(ch)
+    }
+
+    func saveAccount(channelId: String, accountLabel: String, provider: String, githubRepo: String = "") {
+        let cleanCh = channelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidChannelId(cleanCh) else { return }
+        let cleanLabel = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedLabel = cleanLabel.isEmpty ? "Tài khoản QRBatch (\(cleanCh.prefix(10)))" : String(cleanLabel.prefix(80))
+        let normalizedProv: String
+        switch provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "google": normalizedProv = "google"
+        case "password": normalizedProv = "password"
+        default: normalizedProv = "qr"
+        }
+        let cleanRepo = githubRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        writeToAll { store in
+            store.set(cleanCh, forKey: keyChannelId)
+            store.set(true, forKey: keyLoggedIn)
+            store.set(resolvedLabel, forKey: keyAccountLabel)
+            store.set(normalizedProv, forKey: keyAuthProvider)
+            store.set(true, forKey: keyHasSeenWelcome)
+            if cleanRepo.contains("/") {
+                store.set(cleanRepo, forKey: keyGithubRepo)
+            }
+        }
+    }
+
+    func clearAccount() {
+        writeToAll { store in
+            store.set(false, forKey: keyLoggedIn)
+            store.removeObject(forKey: keyAccountLabel)
+            store.removeObject(forKey: keyAuthProvider)
+            store.removeObject(forKey: keyChannelId)
+        }
+    }
+
+    func getAccountLabel() -> String {
+        if let saved = readString(keyAccountLabel) {
+            return saved
+        }
+        let ch = getChannelId()
+        return isValidChannelId(ch) ? "Phiên đồng bộ (\(ch.prefix(10)))" : "Chưa đăng nhập"
+    }
+
+    func getAuthProvider() -> String {
+        return readString(keyAuthProvider) ?? "qr"
+    }
+
+    func getAuthProviderDisplay() -> String {
+        switch getAuthProvider() {
+        case "google": return "Google"
+        case "password": return "Email / Mật khẩu"
+        default: return "Ghép nối QR"
+        }
+    }
+
+    func getGithubRepo() -> String {
+        if let saved = readString(keyGithubRepo), saved.contains("/") {
+            return saved
+        }
+        return Self.defaultGithubRepo
+    }
+
+    func saveGithubRepo(_ repo: String) {
+        let clean = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.contains("/") {
+            writeToAll { $0.set(clean, forKey: keyGithubRepo) }
+        }
     }
 
     func getChannelId() -> String {

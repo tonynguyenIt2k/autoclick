@@ -4,25 +4,672 @@ import UIKit
 
 @main
 struct QRBatchKeyboardApp: App {
+    @StateObject private var model = AppViewModel()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootContainerView(model: model)
+                .preferredColorScheme(model.preferredColorScheme)
+                .onOpenURL { url in
+                    model.handleIncomingUrl(url)
+                }
         }
     }
 }
 
-struct ContentView: View {
+final class AppViewModel: ObservableObject {
     private let store = BarcodeSharedStore.shared
 
-    @State private var channelInput: String = BarcodeSharedStore.shared.getChannelId()
-    @State private var productCount: Int = BarcodeSharedStore.shared.getProductCount()
-    @State private var queueCount: Int = BarcodeSharedStore.shared.loadExpandedQueue().count
-    @State private var lastSyncLabel: String = BarcodeSharedStore.shared.getLastSyncLabel()
-    @State private var statusText: String = "Sẵn sàng đồng bộ danh sách từ QRBatch Web"
-    @State private var isSyncing: Bool = false
-    @State private var showScanner: Bool = false
-    @State private var copiedNotice: Bool = false
+    @Published var showWelcome: Bool
+    @Published var isLoggedIn: Bool
+    @Published var accountLabel: String
+    @Published var authProviderDisplay: String
+    @Published var channelId: String
+    @Published var productCount: Int
+    @Published var queueCount: Int
+    @Published var lastSyncLabel: String
+    @Published var syncStatusText: String = "Sẵn sàng đồng bộ danh sách từ QRBatch Web"
+    @Published var isSyncing: Bool = false
+    @Published var themeMode: KeyboardThemeMode
 
+    // Update checker state
+    @Published var checkingUpdate: Bool = false
+    @Published var updateInfo: IosReleaseUpdateInfo?
+    @Published var showUpdateSheet: Bool = false
+    @Published var updateStatusMessage: String?
+
+    // Toast / Alert feedback
+    @Published var alertTitle: String = ""
+    @Published var alertMessage: String = ""
+    @Published var showAlert: Bool = false
+
+    var preferredColorScheme: ColorScheme? {
+        switch themeMode {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    init() {
+        let loggedIn = store.isLoggedIn()
+        let seenWelcome = store.hasSeenWelcome()
+        self.isLoggedIn = loggedIn
+        self.showWelcome = !seenWelcome && !loggedIn
+        self.accountLabel = store.getAccountLabel()
+        self.authProviderDisplay = store.getAuthProviderDisplay()
+        self.channelId = store.getChannelId()
+        self.productCount = store.getProductCount()
+        self.queueCount = store.loadExpandedQueue().count
+        self.lastSyncLabel = store.getLastSyncLabel()
+        self.themeMode = store.getThemeMode()
+    }
+
+    func refreshFromStore() {
+        isLoggedIn = store.isLoggedIn()
+        accountLabel = store.getAccountLabel()
+        authProviderDisplay = store.getAuthProviderDisplay()
+        channelId = store.getChannelId()
+        productCount = store.getProductCount()
+        queueCount = store.loadExpandedQueue().count
+        lastSyncLabel = store.getLastSyncLabel()
+        themeMode = store.getThemeMode()
+    }
+
+    func setThemeMode(_ mode: KeyboardThemeMode) {
+        store.setThemeMode(mode)
+        themeMode = mode
+    }
+
+    func completeWelcome() {
+        store.setHasSeenWelcome(true)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showWelcome = false
+        }
+    }
+
+    func reopenWelcome() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showWelcome = true
+        }
+    }
+
+    func completeSignIn(channelId: String, accountLabel: String, provider: String, githubRepo: String = "") {
+        store.saveAccount(
+            channelId: channelId,
+            accountLabel: accountLabel,
+            provider: provider,
+            githubRepo: githubRepo
+        )
+        refreshFromStore()
+        showWelcome = false
+        syncNow()
+    }
+
+    func signOut() {
+        store.clearAccount()
+        refreshFromStore()
+    }
+
+    func syncNow() {
+        let ch = store.getChannelId()
+        guard store.isValidChannelId(ch) else {
+            syncStatusText = "Chưa có mã kênh đồng bộ hợp lệ."
+            return
+        }
+        isSyncing = true
+        syncStatusText = "Đang đồng bộ danh sách mã từ Firebase..."
+        FirebaseSyncClient.fetchLatest(channelId: ch) { [weak self] res in
+            guard let self = self else { return }
+            self.isSyncing = false
+            self.refreshFromStore()
+            self.syncStatusText = res.message
+        }
+    }
+
+    func launchGoogleSignIn(onError: ((String) -> Void)? = nil) {
+        GoogleWebAuthManager.shared.startGoogleSignIn { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let payload):
+                self.completeSignIn(
+                    channelId: payload.channelId,
+                    accountLabel: payload.accountLabel.isEmpty ? "Tài khoản Google" : payload.accountLabel,
+                    provider: "google",
+                    githubRepo: payload.githubRepo
+                )
+            case .failure(let err):
+                let msg = err.localizedDescription
+                if let onError = onError {
+                    onError(msg)
+                } else if !msg.contains("Đã hủy") {
+                    self.presentAlert(title: "Đăng nhập Google", message: msg)
+                }
+            }
+        }
+    }
+
+    func handleIncomingUrl(_ url: URL) {
+        if let payload = store.parseQrPayload(from: url.absoluteString) {
+            completeSignIn(
+                channelId: payload.channelId,
+                accountLabel: payload.accountLabel,
+                provider: payload.provider,
+                githubRepo: payload.githubRepo
+            )
+            return
+        }
+        if let webSessionId = store.parseWebLoginSessionId(from: url.absoluteString) {
+            approveWebQrLogin(sessionId: webSessionId)
+        }
+    }
+
+    func handleScannedQr(_ raw: String) -> String? {
+        if let webSessionId = store.parseWebLoginSessionId(from: raw) {
+            if !isLoggedIn {
+                return "Vui lòng đăng nhập trên iPhone trước khi quét QR phê duyệt cho Web."
+            }
+            approveWebQrLogin(sessionId: webSessionId)
+            return nil
+        }
+
+        if let payload = store.parseQrPayload(from: raw) {
+            completeSignIn(
+                channelId: payload.channelId,
+                accountLabel: payload.accountLabel,
+                provider: payload.provider,
+                githubRepo: payload.githubRepo
+            )
+            return nil
+        }
+        return "Mã QR không phải mã ghép nối kênh QRBatch hoặc mã đăng nhập Web hợp lệ."
+    }
+
+    func approveWebQrLogin(sessionId: String) {
+        FirebaseSyncClient.approveWebQrLogin(
+            sessionId: sessionId,
+            accountLabel: store.getAccountLabel(),
+            apkRepo: store.getGithubRepo()
+        ) { [weak self] ok, msg in
+            self?.presentAlert(
+                title: ok ? "Phê duyệt Web thành công" : "Không thể phê duyệt Web",
+                message: msg
+            )
+        }
+    }
+
+    func checkForUpdates(manual: Bool) {
+        if checkingUpdate { return }
+        checkingUpdate = true
+        updateStatusMessage = nil
+
+        IosAppUpdater.checkForUpdate { [weak self] result in
+            guard let self = self else { return }
+            self.checkingUpdate = false
+            switch result {
+            case .success(let info):
+                self.updateInfo = info
+                if info.isNewer {
+                    self.updateStatusMessage = "Đã có phiên bản mới \(info.tagName)"
+                    if manual {
+                        self.showUpdateSheet = true
+                    }
+                } else {
+                    self.updateStatusMessage = "Bạn đang dùng bản mới nhất (v\(BarcodeSharedStore.currentVersionName))"
+                    if manual {
+                        self.presentAlert(
+                            title: "Đã là bản mới nhất",
+                            message: "QRBatch iOS v\(BarcodeSharedStore.currentVersionName) hiện đã là phiên bản mới nhất trên GitHub."
+                        )
+                    }
+                }
+            case .failure(let err):
+                self.updateStatusMessage = err.localizedDescription
+                if manual {
+                    self.presentAlert(title: "Kiểm tra cập nhật", message: err.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func presentAlert(title: String, message: String) {
+        alertTitle = title
+        alertMessage = message
+        showAlert = true
+    }
+}
+
+struct RootContainerView: View {
+    @ObservedObject var model: AppViewModel
+    @State private var selectedTab: Int = 0
+
+    var body: some View {
+        ZStack {
+            if model.showWelcome {
+                WelcomeSlidesView(model: model)
+                    .transition(.opacity)
+            } else if !model.isLoggedIn {
+                AuthGateView(model: model)
+                    .transition(.opacity)
+            } else {
+                TabView(selection: $selectedTab) {
+                    DashboardTabView(model: model)
+                        .tabItem {
+                            Label("Bảng điều khiển", systemImage: "keyboard")
+                        }
+                        .tag(0)
+
+                    AccountQrTabView(model: model)
+                        .tabItem {
+                            Label("Tài khoản & QR", systemImage: "person.crop.circle")
+                        }
+                        .tag(1)
+                }
+                .accentColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+            }
+        }
+        .onAppear {
+            model.checkForUpdates(manual: false)
+            if model.isLoggedIn && model.queueCount == 0 {
+                model.syncNow()
+            }
+        }
+        .sheet(isPresented: $model.showUpdateSheet) {
+            if let info = model.updateInfo {
+                UpdateSheetView(info: info, onDismiss: { model.showUpdateSheet = false })
+            }
+        }
+        .alert(model.alertTitle, isPresented: $model.showAlert) {
+            Button("Đóng", role: .cancel) {}
+        } message: {
+            Text(model.alertMessage)
+        }
+    }
+}
+
+// MARK: - 1. Welcome / Onboarding Slides (Matching Android 3-step intro)
+struct WelcomeSlidesView: View {
+    @ObservedObject var model: AppViewModel
+    @State private var currentSlide: Int = 0
+
+    private let slides: [(step: String, icon: String, title: String, desc: String)] = [
+        (
+            "01 / 03",
+            "qrcode",
+            "Chào mừng đến với\nQRBatch iOS",
+            "Bàn phím bắn mã vạch chuẩn 100% kèm Enter, đồng bộ trực tiếp danh sách sản phẩm và số lượng từ QRBatch Web."
+        ),
+        (
+            "02 / 03",
+            "qrcode.viewfinder",
+            "Đăng nhập linh hoạt &\nQuét QR phê duyệt Web",
+            "Đăng nhập nhanh bằng Google, Email/Mật khẩu hoặc quét mã QR. Bạn còn có thể dùng iPhone quét QR để đăng nhập Web trên máy tính tức thì."
+        ),
+        (
+            "03 / 03",
+            "arrow.down.circle",
+            "Bàn phím Apple Style &\nCập nhật bản mới",
+            "Hỗ trợ chế độ Sáng / Tối theo hệ thống, tùy chỉnh tốc độ 0.15s–5.0s và tự kiểm tra bản cập nhật .IPA mới ngay trong ứng dụng."
+        ),
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(slides[currentSlide].step)
+                    .font(.system(.caption, design: .monospaced).bold())
+                    .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+                Spacer()
+                Button("Bỏ qua") {
+                    model.completeWelcome()
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 22)
+            .padding(.top, 16)
+
+            TabView(selection: $currentSlide) {
+                ForEach(0..<slides.count, id: \.self) { idx in
+                    VStack(spacing: 18) {
+                        Spacer()
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [
+                                            Color(red: 0.145, green: 0.388, blue: 0.922),
+                                            Color(red: 0.114, green: 0.306, blue: 0.847),
+                                        ],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 84, height: 84)
+                                .shadow(color: Color.blue.opacity(0.28), radius: 14, y: 6)
+
+                            Image(systemName: slides[idx].icon)
+                                .font(.system(size: 38, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        .padding(.bottom, 8)
+
+                        Text(slides[idx].title)
+                            .font(.system(size: 24, weight: .bold))
+                            .multilineTextAlignment(.center)
+
+                        Text(slides[idx].desc)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(4)
+                            .padding(.horizontal, 16)
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .tag(idx)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+
+            // Custom Cobalt Progress Dots
+            HStack(spacing: 8) {
+                ForEach(0..<slides.count, id: \.self) { idx in
+                    Capsule()
+                        .fill(idx == currentSlide ? Color(red: 0.114, green: 0.306, blue: 0.847) : Color.secondary.opacity(0.3))
+                        .frame(width: idx == currentSlide ? 26 : 8, height: 8)
+                        .animation(.easeInOut(duration: 0.2), value: currentSlide)
+                }
+            }
+            .padding(.bottom, 22)
+
+            Button {
+                if currentSlide < slides.count - 1 {
+                    withAnimation { currentSlide += 1 }
+                } else {
+                    model.completeWelcome()
+                }
+            } label: {
+                Text(currentSlide < slides.count - 1 ? "Tiếp theo →" : "Bắt đầu ngay")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                    .foregroundColor(.white)
+                    .cornerRadius(14)
+            }
+            .padding(.horizontal, 22)
+            .padding(.bottom, 26)
+        }
+        .background(Color(UIColor.systemBackground).ignoresSafeArea())
+    }
+}
+
+// MARK: - 2. Auth Gate (Google + Email/Password + QR Pairing + Manual Channel)
+struct AuthGateView: View {
+    @ObservedObject var model: AppViewModel
+
+    @State private var isSignUp: Bool = false
+    @State private var email: String = ""
+    @State private var password: String = ""
+    @State private var showPassword: Bool = false
+    @State private var isSubmitting: Bool = false
+    @State private var errorMessage: String?
+
+    @State private var showScanner: Bool = false
+    @State private var showManualChannel: Bool = false
+    @State private var manualChannelInput: String = BarcodeSharedStore.shared.getChannelId()
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(spacing: 18) {
+                    // Header Brand
+                    VStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color(red: 0.145, green: 0.388, blue: 0.922), Color(red: 0.114, green: 0.306, blue: 0.847)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                                .frame(width: 60, height: 60)
+                            Image(systemName: "qrcode")
+                                .font(.system(size: 30, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+
+                        Text("QRBatch Scanner")
+                            .font(.title2.bold())
+
+                        Text("Đăng nhập để đồng bộ danh sách mã vạch và bàn phím bắn mã giữa Web và iPhone.")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                    }
+                    .padding(.top, 10)
+
+                    // Email & Password Card
+                    VStack(spacing: 12) {
+                        Picker("", selection: $isSignUp) {
+                            Text("Đăng nhập").tag(false)
+                            Text("Đăng ký").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+
+                        TextField("Email tài khoản", text: $email)
+                            .keyboardType(.emailAddress)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .padding(12)
+                            .background(Color(UIColor.systemBackground))
+                            .cornerRadius(10)
+
+                        HStack {
+                            if showPassword {
+                                TextField("Mật khẩu (tối thiểu 6 ký tự)", text: $password)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled(true)
+                            } else {
+                                SecureField("Mật khẩu (tối thiểu 6 ký tự)", text: $password)
+                            }
+                            Button {
+                                showPassword.toggle()
+                            } label: {
+                                Image(systemName: showPassword ? "eye.slash" : "eye")
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(12)
+                        .background(Color(UIColor.systemBackground))
+                        .cornerRadius(10)
+
+                        if let err = errorMessage {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        Button {
+                            submitEmailAuth()
+                        } label: {
+                            HStack {
+                                if isSubmitting {
+                                    ProgressView().tint(.white)
+                                }
+                                Text(isSignUp ? "Tạo tài khoản mới" : "Đăng nhập bằng Email")
+                                    .fontWeight(.semibold)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                            .foregroundColor(.white)
+                            .cornerRadius(12)
+                        }
+                        .disabled(isSubmitting)
+                    }
+                    .padding(16)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(16)
+
+                    // Divider
+                    HStack {
+                        Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+                        Text("hoặc kết nối nhanh")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+                    }
+
+                    // Google + QR Quick Sign-In
+                    VStack(spacing: 10) {
+                        Button {
+                            errorMessage = nil
+                            model.launchGoogleSignIn { err in
+                                errorMessage = err
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "g.circle.fill")
+                                    .font(.system(size: 20))
+                                    .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                Text("Tiếp tục với Google")
+                                    .font(.subheadline.bold())
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color(UIColor.secondarySystemBackground))
+                            .foregroundColor(.primary)
+                            .cornerRadius(12)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                        }
+
+                        Button {
+                            errorMessage = nil
+                            showScanner = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "qrcode.viewfinder")
+                                    .font(.system(size: 18, weight: .semibold))
+                                Text("Quét mã QR ghép nối từ Web")
+                                    .font(.subheadline.bold())
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color(red: 0.063, green: 0.725, blue: 0.506).opacity(0.16))
+                            .foregroundColor(Color(red: 0.02, green: 0.47, blue: 0.34))
+                            .cornerRadius(12)
+                        }
+                    }
+
+                    // Collapsible Manual Channel Input
+                    VStack(spacing: 10) {
+                        Button {
+                            withAnimation { showManualChannel.toggle() }
+                        } label: {
+                            HStack {
+                                Text("Nhập mã kênh đồng bộ thủ công (qrb_...)")
+                                    .font(.caption.weight(.semibold))
+                                Image(systemName: showManualChannel ? "chevron.up" : "chevron.down")
+                                    .font(.caption2)
+                            }
+                            .foregroundColor(.secondary)
+                        }
+
+                        if showManualChannel {
+                            HStack(spacing: 8) {
+                                TextField("Dán mã kênh qrb_...", text: $manualChannelInput)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled(true)
+                                    .padding(10)
+                                    .background(Color(UIColor.secondarySystemBackground))
+                                    .cornerRadius(10)
+
+                                Button("Vào") {
+                                    if let ch = BarcodeSharedStore.shared.extractChannelId(from: manualChannelInput) {
+                                        model.completeSignIn(channelId: ch, accountLabel: "", provider: "qr")
+                                    } else {
+                                        errorMessage = "Mã kênh không hợp lệ (cần dạng qrb_...)."
+                                    }
+                                }
+                                .font(.footnote.bold())
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                .foregroundColor(.white)
+                                .cornerRadius(10)
+                            }
+                        }
+                    }
+
+                    Button("Xem lại giới thiệu ứng dụng") {
+                        model.reopenWelcome()
+                    }
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .padding(.top, 4)
+                }
+                .padding(18)
+            }
+            .navigationBarHidden(true)
+            .sheet(isPresented: $showScanner) {
+                QrCameraScannerSheet { scanned in
+                    showScanner = false
+                    if let err = model.handleScannedQr(scanned) {
+                        errorMessage = err
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func submitEmailAuth() {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleanEmail.contains("@"), cleanEmail.contains(".") else {
+            errorMessage = "Vui lòng nhập địa chỉ email hợp lệ."
+            return
+        }
+        guard password.count >= 6 else {
+            errorMessage = "Mật khẩu cần tối thiểu 6 ký tự."
+            return
+        }
+
+        errorMessage = nil
+        isSubmitting = true
+        FirebaseSyncClient.authenticateWithEmailPassword(
+            email: cleanEmail,
+            password: password,
+            isSignUp: isSignUp
+        ) { res in
+            isSubmitting = false
+            if res.success {
+                model.completeSignIn(
+                    channelId: res.channelId,
+                    accountLabel: res.email,
+                    provider: "password",
+                    githubRepo: res.apkRepo
+                )
+            } else {
+                errorMessage = res.message
+            }
+        }
+    }
+}
+
+// MARK: - 3. Tab 1: Dashboard (Status, Sync, Keyboard Guide, Live Test)
+struct DashboardTabView: View {
+    @ObservedObject var model: AppViewModel
+    @State private var copiedNotice: Bool = false
     @State private var testInput: String = ""
     @State private var testLogs: [String] = []
 
@@ -30,8 +677,35 @@ struct ContentView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Header Summary Card with Brand Logo Badge
-                    VStack(alignment: .leading, spacing: 10) {
+                    // Auto Update Banner (appears when a newer .IPA is available on GitHub)
+                    if let info = model.updateInfo, info.isNewer {
+                        Button {
+                            model.showUpdateSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.title3)
+                                    .foregroundColor(.white)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Có bản cập nhật mới \(info.tagName)")
+                                        .font(.subheadline.bold())
+                                        .foregroundColor(.white)
+                                    Text("Chạm để tải file .IPA hoặc cài nhanh qua AltStore / SideStore")
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.9))
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .foregroundColor(.white.opacity(0.85))
+                            }
+                            .padding(14)
+                            .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                            .cornerRadius(14)
+                        }
+                    }
+
+                    // Header Summary Card
+                    VStack(alignment: .leading, spacing: 12) {
                         HStack(spacing: 12) {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -49,14 +723,15 @@ struct ContentView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("QRBatch Máy bắn mã vạch")
+                                Text("QRBatch Máy bắn mã")
                                     .font(.headline)
-                                Text("Phiên bản v1.9.9 · Bàn phím iOS")
+                                Text("v\(BarcodeSharedStore.currentVersionName) · \(model.accountLabel)")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
+                                    .lineLimit(1)
                             }
                             Spacer()
-                            Text(queueCount > 0 ? "\(queueCount) lượt" : "0 lượt")
+                            Text("\(model.queueCount) lượt")
                                 .font(.system(.caption, design: .monospaced).bold())
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
@@ -68,60 +743,29 @@ struct ContentView: View {
                         Divider()
 
                         HStack {
-                            Label("\(productCount) sản phẩm", systemImage: "barcode.viewfinder")
+                            Label("\(model.productCount) sản phẩm", systemImage: "barcode.viewfinder")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text("Đồng bộ: \(lastSyncLabel)")
+                            Text("Đồng bộ: \(model.lastSyncLabel)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundColor(.secondary)
                         }
 
-                        Text(statusText)
+                        Text(model.syncStatusText)
                             .font(.caption)
                             .foregroundColor(.secondary)
-                    }
-                    .padding(16)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(14)
-
-                    // Firebase Channel Connection Card
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("1. Kết nối kênh đồng bộ (Firebase)")
-                            .font(.subheadline.bold())
-
-                        HStack(spacing: 8) {
-                            TextField("Nhập hoặc dán mã kênh qrb_...", text: $channelInput)
-                                .font(.system(.footnote, design: .monospaced))
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled(true)
-                                .padding(10)
-                                .background(Color(UIColor.systemBackground))
-                                .cornerRadius(10)
-
-                            Button {
-                                showScanner = true
-                            } label: {
-                                Image(systemName: "qrcode.viewfinder")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .frame(width: 42, height: 42)
-                                    .background(Color(red: 0.114, green: 0.306, blue: 0.847))
-                                    .foregroundColor(.white)
-                                    .cornerRadius(10)
-                            }
-                        }
 
                         HStack(spacing: 8) {
                             Button {
-                                syncNow()
+                                model.syncNow()
                             } label: {
                                 HStack {
-                                    if isSyncing {
-                                        ProgressView()
-                                            .tint(.white)
+                                    if model.isSyncing {
+                                        ProgressView().tint(.white)
                                     } else {
                                         Image(systemName: "arrow.triangle.2.circlepath")
                                     }
-                                    Text(isSyncing ? "Đang đồng bộ..." : "Đồng bộ ngay")
+                                    Text(model.isSyncing ? "Đang đồng bộ..." : "Đồng bộ ngay")
                                         .fontWeight(.semibold)
                                 }
                                 .frame(maxWidth: .infinity)
@@ -130,16 +774,13 @@ struct ContentView: View {
                                 .foregroundColor(.white)
                                 .cornerRadius(10)
                             }
-                            .disabled(isSyncing)
+                            .disabled(model.isSyncing)
 
                             Button {
-                                let clean = store.extractChannelId(from: channelInput) ?? store.getChannelId()
-                                if !clean.isEmpty {
-                                    UIPasteboard.general.string = clean
-                                    copiedNotice = true
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
-                                        copiedNotice = false
-                                    }
+                                UIPasteboard.general.string = model.channelId
+                                copiedNotice = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                    copiedNotice = false
                                 }
                             } label: {
                                 Text(copiedNotice ? "Đã chép" : "Chép kênh")
@@ -157,13 +798,13 @@ struct ContentView: View {
 
                     // Keyboard Setup Guide Card
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("2. Bật bàn phím bắn mã trên iPhone")
+                        Text("Bật bàn phím bắn mã trên iPhone")
                             .font(.subheadline.bold())
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("• Vào Cài đặt → Cài đặt chung → Bàn phím → Bàn phím → Thêm bàn phím mới → chọn QRBatch Scanner.")
-                            Text("• Chạm vào QRBatch Máy bắn mã → bật \"Cho phép truy cập đầy đủ\" để bàn phím đồng bộ được từ Firebase.")
-                            Text("• Mở app kiểm kê → chạm ô nhập mã → giữ phím 🌐 chọn QRBatch Máy bắn mã → bấm ▶ Tự bắn.")
+                            Text("1. Vào Cài đặt → Cài đặt chung → Bàn phím → Bàn phím → Thêm bàn phím mới → chọn QRBatch Scanner.")
+                            Text("2. Chạm vào QRBatch Máy bắn mã → bật \"Cho phép truy cập đầy đủ\" để bàn phím tự đồng bộ Firebase.")
+                            Text("3. Mở ô kiểm kê → giữ phím 🌐 chọn QRBatch Máy bắn mã → bấm Tự bắn.")
                         }
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -188,14 +829,12 @@ struct ContentView: View {
                     // Live Test Box Card
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("3. Ô kiểm thử bắn mã ngay tại đây")
+                            Text("Ô kiểm thử bắn mã ngay tại đây")
                                 .font(.subheadline.bold())
                             Spacer()
                             if !testLogs.isEmpty {
-                                Button("Xóa") {
-                                    testLogs.removeAll()
-                                }
-                                .font(.caption.bold())
+                                Button("Xóa") { testLogs.removeAll() }
+                                    .font(.caption.bold())
                             }
                         }
 
@@ -243,52 +882,342 @@ struct ContentView: View {
             }
             .navigationTitle("QRBatch iOS")
             .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+// MARK: - 4. Tab 2: Account, Web QR Approval, Theme & App Updates
+struct AccountQrTabView: View {
+    @ObservedObject var model: AppViewModel
+    @State private var showScanner: Bool = false
+    @State private var showLogoutConfirm: Bool = false
+    @State private var copiedChannel: Bool = false
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Card 1: Web QR Login Scanner
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.title2)
+                                .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Quét QR Đăng nhập Web")
+                                    .font(.subheadline.bold())
+                                Text("Quét mã QR trên trình duyệt máy tính để đăng nhập ngay, hoặc quét mã ghép nối kênh mới.")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Button {
+                            showScanner = true
+                        } label: {
+                            Label("Mở Camera quét mã QR", systemImage: "camera.viewfinder")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                .foregroundColor(.white)
+                                .cornerRadius(12)
+                        }
+                    }
+                    .padding(16)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(14)
+
+                    // Card 2: Account Profile & Sync Channel ID
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                    .frame(width: 44, height: 44)
+                                Text(String(model.accountLabel.prefix(1)).uppercased())
+                                    .font(.headline.bold())
+                                    .foregroundColor(.white)
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.accountLabel)
+                                    .font(.subheadline.bold())
+                                    .lineLimit(1)
+                                Text("Đăng nhập qua \(model.authProviderDisplay)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Text("Đã kết nối")
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.green.opacity(0.15))
+                                .foregroundColor(.green)
+                                .cornerRadius(99)
+                        }
+
+                        Divider()
+
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Sync Channel ID")
+                                    .font(.caption2.bold())
+                                    .foregroundColor(.secondary)
+                                Text(model.channelId)
+                                    .font(.system(.caption, design: .monospaced).bold())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button {
+                                UIPasteboard.general.string = model.channelId
+                                copiedChannel = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                    copiedChannel = false
+                                }
+                            } label: {
+                                Label(copiedChannel ? "Đã chép" : "Chép", systemImage: copiedChannel ? "checkmark" : "doc.on.doc")
+                                    .font(.caption.bold())
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(Color(UIColor.tertiarySystemBackground))
+                                    .cornerRadius(8)
+                            }
+                        }
+                        .padding(10)
+                        .background(Color(UIColor.systemBackground))
+                        .cornerRadius(10)
+                    }
+                    .padding(16)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(14)
+
+                    // Card 3: Theme Mode & App Updates
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Chế độ giao diện (App & Bàn phím)")
+                                .font(.subheadline.bold())
+                            Picker("Giao diện", selection: Binding(
+                                get: { model.themeMode },
+                                set: { model.setThemeMode($0) }
+                            )) {
+                                Text("Hệ thống").tag(KeyboardThemeMode.system)
+                                Text("Sáng").tag(KeyboardThemeMode.light)
+                                Text("Tối").tag(KeyboardThemeMode.dark)
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        Divider()
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Phiên bản iOS: v\(BarcodeSharedStore.currentVersionName)")
+                                    .font(.subheadline.bold())
+                                if let msg = model.updateStatusMessage {
+                                    Text(msg)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if let info = model.updateInfo, info.isNewer {
+                                Text("Có \(info.tagName)")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.orange.opacity(0.18))
+                                    .foregroundColor(.orange)
+                                    .cornerRadius(99)
+                            } else {
+                                Text("Mới nhất")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.green.opacity(0.15))
+                                    .foregroundColor(.green)
+                                    .cornerRadius(99)
+                            }
+                        }
+
+                        Button {
+                            model.checkForUpdates(manual: true)
+                        } label: {
+                            HStack {
+                                if model.checkingUpdate {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Image(systemName: "arrow.down.circle")
+                                }
+                                Text(model.checkingUpdate ? "Đang kiểm tra..." : "Kiểm tra cập nhật .IPA")
+                                    .fontWeight(.semibold)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                            .foregroundColor(.white)
+                            .cornerRadius(12)
+                        }
+                        .disabled(model.checkingUpdate)
+
+                        Button {
+                            model.launchGoogleSignIn()
+                        } label: {
+                            Label("Đổi sang tài khoản Google", systemImage: "g.circle.fill")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color(UIColor.tertiarySystemBackground))
+                                .foregroundColor(.primary)
+                                .cornerRadius(12)
+                        }
+
+                        Button {
+                            model.reopenWelcome()
+                        } label: {
+                            Label("Xem lại giới thiệu ứng dụng", systemImage: "sparkles")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color(UIColor.tertiarySystemBackground))
+                                .foregroundColor(.primary)
+                                .cornerRadius(12)
+                        }
+
+                        Button(role: .destructive) {
+                            showLogoutConfirm = true
+                        } label: {
+                            Label("Đăng xuất tài khoản", systemImage: "rectangle.portrait.and.arrow.right")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color.red.opacity(0.12))
+                                .foregroundColor(.red)
+                                .cornerRadius(12)
+                        }
+                    }
+                    .padding(16)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(14)
+                }
+                .padding(16)
+            }
+            .navigationTitle("Tài khoản & QR")
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showScanner) {
                 QrCameraScannerSheet { scanned in
                     showScanner = false
-                    if let ch = store.extractChannelId(from: scanned) {
-                        channelInput = ch
-                        store.saveChannelId(ch)
-                        syncNow()
-                    } else {
-                        statusText = "Mã QR không chứa mã kênh qrb_ hợp lệ."
+                    if let err = model.handleScannedQr(scanned) {
+                        model.presentAlert(title: "Quét mã QR", message: err)
                     }
                 }
             }
-            .onAppear {
-                refreshLocalStats()
-                if !channelInput.isEmpty && queueCount == 0 {
-                    syncNow()
+            .alert("Đăng xuất khỏi thiết bị này?", isPresented: $showLogoutConfirm) {
+                Button("Hủy", role: .cancel) {}
+                Button("Đăng xuất", role: .destructive) {
+                    model.signOut()
+                }
+            } message: {
+                Text("Bạn có thể đăng nhập lại bất cứ lúc nào bằng Google, Email hoặc mã QR.")
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+// MARK: - 5. iOS Update Sheet (Direct .IPA + 1-Tap AltStore / SideStore / TrollStore)
+struct UpdateSheetView: View {
+    let info: IosReleaseUpdateInfo
+    let onDismiss: () -> Void
+
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color(red: 0.114, green: 0.306, blue: 0.847))
+                            .frame(width: 52, height: 52)
+                        Image(systemName: "arrow.down.app.fill")
+                            .font(.title2)
+                            .foregroundColor(.white)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("QRBatch iOS \(info.tagName)")
+                            .font(.title3.bold())
+                        Text("Hiện tại: v\(BarcodeSharedStore.currentVersionName) → Mới: \(info.tagName)\(info.assetSizeBytes > 0 ? " · \(IosAppUpdater.formatBytes(info.assetSizeBytes))" : "")")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                if !info.releaseNotes.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Nội dung cập nhật")
+                            .font(.caption.bold())
+                            .foregroundColor(.secondary)
+                        Text(info.releaseNotes)
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(12)
+                }
+
+                Text("Lưu ý iOS: Apple không cho ứng dụng ngoài App Store tự cài đè ngầm. Nếu iPhone có sẵn AltStore / SideStore / TrollStore, bạn có thể bấm cài 1 chạm ngay trên máy; hoặc tải file .IPA về để cài bằng Sideloadly.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                if let oneTap = IosAppUpdater.preferredOneTapInstaller(for: info.ipaDownloadUrl) {
+                    Button {
+                        UIApplication.shared.open(oneTap.url)
+                    } label: {
+                        Label("Cập nhật 1 chạm qua \(oneTap.name)", systemImage: "bolt.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(Color(red: 0.063, green: 0.725, blue: 0.506))
+                            .foregroundColor(Color(red: 0.059, green: 0.09, blue: 0.165))
+                            .cornerRadius(12)
+                    }
+                }
+
+                Button {
+                    if let url = URL(string: info.ipaDownloadUrl) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("Tải file \(info.assetName)", systemImage: "arrow.down.circle.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                        .foregroundColor(.white)
+                        .cornerRadius(12)
+                }
+
+                Spacer()
+            }
+            .padding(20)
+            .navigationTitle("Cập nhật ứng dụng")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Đóng") { onDismiss() }
                 }
             }
         }
         .navigationViewStyle(.stack)
     }
-
-    private func refreshLocalStats() {
-        productCount = store.getProductCount()
-        queueCount = store.loadExpandedQueue().count
-        lastSyncLabel = store.getLastSyncLabel()
-    }
-
-    private func syncNow() {
-        guard let extracted = store.extractChannelId(from: channelInput) else {
-            statusText = "Vui lòng nhập hoặc quét đúng mã kênh qrb_..."
-            return
-        }
-        channelInput = extracted
-        store.saveChannelId(extracted)
-        isSyncing = true
-        statusText = "Đang tải danh sách mã từ Firebase..."
-
-        FirebaseSyncClient.fetchLatest(channelId: extracted) { res in
-            isSyncing = false
-            refreshLocalStats()
-            statusText = res.message
-        }
-    }
 }
 
+// MARK: - 6. Camera QR Scanner Sheet
 struct QrCameraScannerSheet: UIViewControllerRepresentable {
     let onFound: (String) -> Void
 
