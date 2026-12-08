@@ -31,10 +31,16 @@ object BarcodeQueueStore {
     private const val KEY_CURSOR = "cursor_index"
     private const val KEY_FIRE_INTERVAL_MS = "fire_interval_ms"
     private const val KEY_SUBMIT_MODE = "submit_mode"
+    private const val KEY_THEME_MODE = "kb_theme_mode"
 
     const val SUBMIT_ENTER = "enter"
     const val SUBMIT_ACTION = "action"
     const val SUBMIT_NEWLINE = "newline"
+    const val SUBMIT_NONE = "none"
+
+    const val THEME_SYSTEM = "system"
+    const val THEME_LIGHT = "light"
+    const val THEME_DARK = "dark"
 
     fun saveSyncedItems(
         context: Context,
@@ -171,7 +177,7 @@ object BarcodeQueueStore {
 
     fun getFireIntervalMs(context: Context): Long {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getLong(KEY_FIRE_INTERVAL_MS, 500L).coerceIn(150L, 10000L)
+        return prefs.getLong(KEY_FIRE_INTERVAL_MS, 1000L).coerceIn(150L, 10000L)
     }
 
     fun setFireIntervalMs(context: Context, ms: Long) {
@@ -186,6 +192,7 @@ object BarcodeQueueStore {
         return when (prefs.getString(KEY_SUBMIT_MODE, SUBMIT_ENTER)) {
             SUBMIT_ACTION -> SUBMIT_ACTION
             SUBMIT_NEWLINE -> SUBMIT_NEWLINE
+            SUBMIT_NONE -> SUBMIT_NONE
             else -> SUBMIT_ENTER
         }
     }
@@ -194,6 +201,7 @@ object BarcodeQueueStore {
         val safe = when (mode) {
             SUBMIT_ACTION -> SUBMIT_ACTION
             SUBMIT_NEWLINE -> SUBMIT_NEWLINE
+            SUBMIT_NONE -> SUBMIT_NONE
             else -> SUBMIT_ENTER
         }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -202,13 +210,51 @@ object BarcodeQueueStore {
             .apply()
     }
 
+    fun toggleEnterEnabled(context: Context): String {
+        val next = if (getSubmitMode(context) == SUBMIT_NONE) SUBMIT_ENTER else SUBMIT_NONE
+        setSubmitMode(context, next)
+        return next
+    }
+
     fun cycleSubmitMode(context: Context): String {
         val next = when (getSubmitMode(context)) {
             SUBMIT_ENTER -> SUBMIT_ACTION
             SUBMIT_ACTION -> SUBMIT_NEWLINE
+            SUBMIT_NEWLINE -> SUBMIT_NONE
             else -> SUBMIT_ENTER
         }
         setSubmitMode(context, next)
+        return next
+    }
+
+    fun getThemeMode(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return when (prefs.getString(KEY_THEME_MODE, THEME_SYSTEM)) {
+            THEME_LIGHT -> THEME_LIGHT
+            THEME_DARK -> THEME_DARK
+            else -> THEME_SYSTEM
+        }
+    }
+
+    fun setThemeMode(context: Context, mode: String) {
+        val safe = when (mode) {
+            THEME_LIGHT -> THEME_LIGHT
+            THEME_DARK -> THEME_DARK
+            else -> THEME_SYSTEM
+        }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME_MODE, safe)
+            .apply()
+    }
+
+    fun cycleThemeMode(context: Context): String {
+        val next = when (getThemeMode(context)) {
+            THEME_SYSTEM -> THEME_LIGHT
+            THEME_LIGHT -> THEME_DARK
+            else -> THEME_SYSTEM
+        }
+        setThemeMode(context, next)
         return next
     }
 }
