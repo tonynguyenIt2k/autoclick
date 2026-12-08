@@ -66,6 +66,17 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
     fun isClicking(): Boolean = isRunning
 
+    fun getCompletedCycles(): Int = completedCycles
+
+    fun getResumeCycleIndex(totalCycles: Int = AutoClickConfig.current.totalCycles): Int {
+        return if (completedCycles in 1 until totalCycles) completedCycles else 0
+    }
+
+    fun resetProgress() {
+        completedCycles = 0
+        notifyListener()
+    }
+
     fun disableServiceSafely(): Boolean {
         stopClicking(notifyStopCallback = true)
         return try {
@@ -79,6 +90,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
     fun startClicking(
         runId: String = "run_${System.currentTimeMillis()}",
+        startFromCycle: Int = 0,
         initialDelayOverrideMs: Long? = null,
         onCycleCompleted: ((String, Int, Int) -> Unit)? = null,
         onStopped: ((String, Int) -> Unit)? = null
@@ -91,7 +103,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         onCycleCompletedCallback = onCycleCompleted
         onStoppedCallback = onStopped
         isRunning = true
-        completedCycles = 0
+        completedCycles = if (startFromCycle in 0 until cfg.totalCycles) startFromCycle else 0
         notifyListener()
 
         val initialWait = (initialDelayOverrideMs ?: (cfg.startDelayMs + cfg.offsetAfterQrMs))

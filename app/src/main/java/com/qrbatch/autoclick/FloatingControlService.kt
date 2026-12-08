@@ -61,15 +61,20 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         createControlBar()
         createFloatingBubble()
         AutoClickAccessibilityService.statusListener = this
+        val currentSvc = AutoClickAccessibilityService.instance
+        val total = AutoClickConfig.current.totalCycles.coerceAtLeast(1)
+        val initialCompleted = (currentSvc?.getCompletedCycles() ?: 0).coerceIn(0, total)
+        onProgress(currentSvc?.isClicking() == true, initialCompleted, total)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         isOverlayActive = false
+        AutoClickAccessibilityService.statusListener = null
         val svc = AutoClickAccessibilityService.instance
         svc?.stopClicking()
-        AutoClickAccessibilityService.statusListener = null
+        svc?.resetProgress()
         controlBar?.let { runCatching { windowManager.removeView(it) } }
         floatingBubble?.let { runCatching { windowManager.removeView(it) } }
         clearMarkers()
@@ -89,9 +94,20 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         val label = "$completed/$total"
         statusText?.text = label
         bubbleCounterBadge?.text = label
-        statusDot?.background = makeCircleBg(if (running) "#10B981" else "#64748B")
+        val isPausedMidRun = !running && completed in 1 until total
+        statusDot?.background = makeCircleBg(
+            when {
+                running -> "#10B981"
+                isPausedMidRun -> "#F59E0B"
+                else -> "#64748B"
+            }
+        )
         playPauseBtn?.apply {
-            text = if (running) "❚❚ Dừng" else "▶ Chạy"
+            text = when {
+                running -> "❚❚ Dừng"
+                isPausedMidRun -> "▶ Tiếp"
+                else -> "▶ Chạy"
+            }
             background = makeRoundedBg(
                 colorHex = if (running) "#D97706" else "#2563EB",
                 radiusDp = 11f
@@ -256,11 +272,16 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
 
             syncMarkerCoordinates()
             val cfg = AutoClickConfig.current
+            val resumeFrom = svc.getResumeCycleIndex(cfg.totalCycles)
+            val isResuming = resumeFrom > 0
             val runId = "run_${System.currentTimeMillis()}"
             val hasChannel = FirebaseSyncClient.getChannelId(this@FloatingControlService).isNotBlank()
 
             if (!hasChannel) {
-                svc.startClicking(runId = runId)
+                svc.startClicking(
+                    runId = runId,
+                    startFromCycle = resumeFrom
+                )
                 return@makeDockButton
             }
 
@@ -272,16 +293,17 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
                 context = this@FloatingControlService,
                 runId = runId,
                 action = "start",
-                stepIndex = 0,
+                stepIndex = resumeFrom,
                 intervalMs = cfg.intervalMs,
                 startDelayMs = cfg.startDelayMs,
                 offsetAfterQrMs = cfg.offsetAfterQrMs,
                 totalCycles = cfg.totalCycles
             ) { syncedOk, rttMs ->
                 isSyncStarting = false
+                if (!isOverlayActive) return@publishLiveRunSignal
                 val activeSvc = AutoClickAccessibilityService.instance
                 if (activeSvc == null) {
-                    playPauseBtn?.text = "▶ Chạy"
+                    playPauseBtn?.text = if (isResuming) "▶ Tiếp" else "▶ Chạy"
                     playPauseBtn?.background = makeRoundedBg("#2563EB", 10f)
                     return@publishLiveRunSignal
                 }
@@ -292,13 +314,18 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
                 if (syncedOk) {
                     Toast.makeText(
                         this@FloatingControlService,
-                        "Đã đồng bộ chạy cùng Web QRBatch!",
+                        if (isResuming) {
+                            "Tiếp tục chạy đồng bộ từ lượt ${resumeFrom + 1}/${cfg.totalCycles}!"
+                        } else {
+                            "Đã đồng bộ chạy cùng Web QRBatch!"
+                        },
                         Toast.LENGTH_SHORT
                     ).show()
                 }
 
                 activeSvc.startClicking(
                     runId = runId,
+                    startFromCycle = resumeFrom,
                     initialDelayOverrideMs = firstClickDelay,
                     onCycleCompleted = { activeRunId, nextStep, total ->
                         val stepMod = if (cfg.intervalMs >= 450L) 1 else 2
@@ -333,18 +360,38 @@ class FloatingControlService : Service(), AutoClickAccessibilityService.StatusLi
         playPauseBtn = toggleBtn
 
         val syncBtn = makeDockButton("↻", "#1E293B", "#93C5FD", minWidthDp = 30f, horizontalPadDp = 7f) {
-            if (AutoClickAccessibilityService.instance?.isClicking() == true) return@makeDockButton
+            val svc = AutoClickAccessibilityService.instance
+            if (svc?.isClicking() == true) return@makeDockButton
+
+            val hadProgress = (svc?.getCompletedCycles() ?: 0) > 0
+            svc?.resetProgress()
+            onProgress(false, 0, AutoClickConfig.current.totalCycles)
+
+            val hasChannel = FirebaseSyncClient.getChannelId(this@FloatingControlService).isNotBlank()
+            if (!hasChannel) {
+                Toast.makeText(
+                    this@FloatingControlService,
+                    "Đã đặt lại bộ đếm về 0/${AutoClickConfig.current.totalCycles}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makeDockButton
+            }
+
             FirebaseSyncClient.fetchLatest(this@FloatingControlService, forceApply = true) { res ->
                 if (res.success) {
-                    val label = "0/${AutoClickConfig.current.totalCycles}"
-                    statusText?.text = label
-                    bubbleCounterBadge?.text = label
+                    onProgress(false, 0, AutoClickConfig.current.totalCycles)
                     if (!FirebaseSyncClient.isKeepLocalPoints(this@FloatingControlService)) {
                         rebuildMarkers()
                     }
                     Toast.makeText(
                         this@FloatingControlService,
-                        "Đã lấy Firebase: ${AutoClickConfig.current.intervalMs}ms · ${AutoClickConfig.current.totalCycles} lượt",
+                        "Đã đặt lại & đồng bộ Firebase: ${AutoClickConfig.current.intervalMs}ms · ${AutoClickConfig.current.totalCycles} lượt",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else if (hadProgress) {
+                    Toast.makeText(
+                        this@FloatingControlService,
+                        "Đã đặt lại bộ đếm về 0/${AutoClickConfig.current.totalCycles}",
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
