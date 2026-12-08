@@ -3,4 +3,6 @@
     <string name="app_name">QRBatch Auto Click</string>
     <string name="accessibility_service_label">QRBatch Auto Click Service</string>
     <string name="accessibility_service_desc">Tự động chạm theo nhịp đồng bộ với trình chạy mã QR QRBatch.</string>
+    <string name="barcode_ime_label">QRBatch Máy bắn mã vạch</string>
+    <string name="barcode_ime_subtype">Bắn mã vạch tự động</string>
 </resources>

@@ -25,7 +25,7 @@ object FirebaseSyncClient {
     private const val PROJECT_ID = "stone-buttress-w98sv"
     private const val DATABASE_ID = "ai-studio-qrbatchtochymqrt-4579174c-266d-43cb-9fcc-008eaf0b8c19"
     private const val API_KEY = "AIzaSyCRfRCOWuNHwZyMm45HzXPDIPXfjy3Xlu0"
-    const val DEFAULT_CHANNEL_ID = ""
+    const val DEFAULT_CHANNEL_ID = "qrb_umdJ5Ulx4GBdGQ4W5nB9"
 
     private val executor = Executors.newSingleThreadExecutor()
     private val liveSignalExecutor = Executors.newSingleThreadExecutor()
@@ -177,7 +177,7 @@ object FirebaseSyncClient {
 
             val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
-            if (!forceApply && updateTime.isNotEmpty() && updateTime == lastSeen) {
+            if (!forceApply && updateTime.isNotEmpty() && updateTime == lastSeen && BarcodeQueueStore.hasSavedQueue(context)) {
                 return SyncResult(
                     success = true,
                     changed = false,
@@ -188,6 +188,59 @@ object FirebaseSyncClient {
                     apkVersionName = apkVersionName,
                     apkVersionCode = apkVersionCode,
                     apkDownloadUrl = apkDownloadUrl
+                )
+            }
+
+            val parsedItems = mutableListOf<ProductBarcodeItem>()
+            val itemValues = fields
+                .optJSONObject("items")
+                ?.optJSONObject("arrayValue")
+                ?.optJSONArray("values")
+            if (itemValues != null) {
+                for (i in 0 until itemValues.length()) {
+                    val itemFields = itemValues
+                        .optJSONObject(i)
+                        ?.optJSONObject("mapValue")
+                        ?.optJSONObject("fields") ?: continue
+                    val itemCode = readString(itemFields, "code", "").trim()
+                    if (itemCode.isEmpty()) continue
+                    val itemQty = readInt(itemFields, "quantity", 1).coerceAtLeast(1)
+                    val itemName = readString(itemFields, "name", "").trim()
+                    parsedItems.add(
+                        ProductBarcodeItem(
+                            code = itemCode,
+                            quantity = itemQty,
+                            name = itemName
+                        )
+                    )
+                }
+            }
+            val rowStep = readInt(fields, "rowStep", 1).coerceAtLeast(1)
+            val qtyStep = readInt(fields, "qtyStep", 1).coerceAtLeast(1)
+            val repeatByQty = readBoolean(fields, "repeatByQuantity", true)
+            val runnerCfgFields = fields
+                .optJSONObject("runnerConfig")
+                ?.optJSONObject("mapValue")
+                ?.optJSONObject("fields")
+            val formatMode = if (runnerCfgFields != null) {
+                readString(runnerCfgFields, "formatMode", "code_only")
+            } else {
+                "code_only"
+            }
+            val delimiter = if (runnerCfgFields != null) {
+                readString(runnerCfgFields, "delimiter", "|")
+            } else {
+                "|"
+            }
+            if (parsedItems.isNotEmpty() || itemValues != null) {
+                BarcodeQueueStore.saveSyncedItems(
+                    context = context,
+                    items = parsedItems,
+                    rowStep = rowStep,
+                    qtyStep = qtyStep,
+                    repeatByQuantity = repeatByQty,
+                    formatMode = formatMode,
+                    delimiter = delimiter
                 )
             }
 
@@ -1030,5 +1083,10 @@ object FirebaseSyncClient {
         val obj = fields.optJSONObject(key) ?: return fallback
         val str = obj.optString("stringValue", "")
         return if (str.isNotEmpty()) str else fallback
+    }
+
+    private fun readBoolean(fields: JSONObject, key: String, fallback: Boolean): Boolean {
+        val obj = fields.optJSONObject(key) ?: return fallback
+        return if (obj.has("booleanValue")) obj.optBoolean("booleanValue", fallback) else fallback
     }
 }

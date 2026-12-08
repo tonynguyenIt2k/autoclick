@@ -26,6 +26,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
 import java.io.File
 import android.widget.EditText
@@ -149,6 +150,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bankingSafeBox: LinearLayout
     private lateinit var autoDisableAccCheck: CheckBox
     private lateinit var restrictedHelpBox: LinearLayout
+    private lateinit var barcodeImeBadge: TextView
+    private lateinit var barcodeImeQueueSummary: TextView
 
     private lateinit var lastSyncTimeLabel: TextView
     private lateinit var metricIntervalValue: TextView
@@ -492,6 +495,103 @@ class MainActivity : AppCompatActivity() {
         updateBannerCard.addView(updateNotesText)
         updateBannerCard.addView(updateActionBtn)
         content.addView(updateBannerCard)
+
+        // CARD 0: BÀN PHÍM BẮN MÃ VẠCH 100% CHUẨN (KHÔNG CẦN TRỢ NĂNG)
+        val imeCard = makeCardContainer()
+        val imeHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8f) }
+        }
+        imeHeader.addView(TextView(this).apply {
+            text = "Bàn phím bắn mã vạch (100% chuẩn)"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colInk))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        barcodeImeBadge = TextView(this).apply {
+            text = "Chưa bật"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
+        }
+        imeHeader.addView(barcodeImeBadge)
+        imeCard.addView(imeHeader)
+
+        imeCard.addView(TextView(this).apply {
+            text = "Tự dán từng mã sản phẩm + nhấn Enter chuẩn như máy bắn mã vạch. Không cần bật Trợ năng nên Ngân hàng & MoMo hoạt động bình thường."
+            textSize = 12f
+            setTextColor(Color.parseColor(colInkMuted))
+            setPadding(0, 0, 0, dp(10f))
+        })
+
+        barcodeImeQueueSummary = TextView(this).apply {
+            text = "Đang tải danh sách mã..."
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.parseColor(colPrimary))
+            background = makeRoundedBg(colSurfaceLow, 10f, colOutline)
+            setPadding(dp(11f), dp(8f), dp(11f), dp(8f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10f) }
+        }
+        imeCard.addView(barcodeImeQueueSummary)
+
+        val imeBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val enableImeBtn = TextView(this).apply {
+            text = "1. Bật bàn phím"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(colInk))
+            background = makeRoundedBg(colSurfaceLow, 11f, colOutline)
+            setPadding(dp(10f), dp(11f), dp(10f), dp(11f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            }
+        }
+        val selectImeBtn = TextView(this).apply {
+            text = "2. Chọn bàn phím"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = makeRoundedBg(colPrimaryBtn, 11f)
+            setPadding(dp(10f), dp(11f), dp(10f), dp(11f))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(8f)
+            }
+            setOnClickListener {
+                if (!isBarcodeImeEnabled()) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Hãy bấm '1. Bật bàn phím' và bật 'QRBatch Máy bắn mã vạch' trước.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+                    return@setOnClickListener
+                }
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showInputMethodPicker()
+            }
+        }
+        imeBtnRow.addView(enableImeBtn)
+        imeBtnRow.addView(selectImeBtn)
+        imeCard.addView(imeBtnRow)
+        content.addView(imeCard)
 
         // CARD 1: TRẠNG THÁI HỆ THỐNG
         val sysCard = makeCardContainer()
@@ -3199,6 +3299,7 @@ class MainActivity : AppCompatActivity() {
                 if (res.changed) {
                     applyConfigToInputs()
                 }
+                refreshBarcodeImeUi()
                 val prodInfo = if (res.productCount > 0) " · ${res.productCount} mã SP" else ""
                 firebaseStatusText.text = "${res.message}$prodInfo"
                 firebaseStatusText.setTextColor(Color.parseColor(colEmeraldText))
@@ -3330,6 +3431,62 @@ class MainActivity : AppCompatActivity() {
 
         bankingSafeBox.visibility = if (hasAcc) View.VISIBLE else View.GONE
         restrictedHelpBox.visibility = if (hasAcc) View.GONE else View.VISIBLE
+        refreshBarcodeImeUi()
+    }
+
+    private fun isBarcodeImeEnabled(): Boolean {
+        return try {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return false
+            imm.enabledInputMethodList.any { it.packageName == packageName }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isBarcodeImeSelected(): Boolean {
+        return try {
+            val currentIme = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.DEFAULT_INPUT_METHOD
+            ).orEmpty()
+            currentIme.startsWith("$packageName/")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::barcodeImeBadge.isInitialized) {
+            refreshBarcodeImeUi()
+        }
+    }
+
+    private fun refreshBarcodeImeUi() {
+        if (!::barcodeImeBadge.isInitialized || !::barcodeImeQueueSummary.isInitialized) return
+        val imeEnabled = isBarcodeImeEnabled()
+        val imeSelected = isBarcodeImeSelected()
+        if (imeSelected) {
+            barcodeImeBadge.text = "Đang chọn"
+            barcodeImeBadge.setTextColor(Color.parseColor(colEmeraldText))
+            barcodeImeBadge.background = makeRoundedBg(colEmeraldBg, 99f)
+        } else if (imeEnabled) {
+            barcodeImeBadge.text = "Đã bật"
+            barcodeImeBadge.setTextColor(Color.parseColor(colPrimary))
+            barcodeImeBadge.background = makeRoundedBg(colPrimaryFixed, 99f)
+        } else {
+            barcodeImeBadge.text = "Chưa bật"
+            barcodeImeBadge.setTextColor(Color.parseColor(colAmberText))
+            barcodeImeBadge.background = makeRoundedBg(colAmberBg, 99f, colAmberBorder)
+        }
+
+        val products = BarcodeQueueStore.getProductCount(this)
+        val queueSize = BarcodeQueueStore.loadExpandedQueue(this).size
+        barcodeImeQueueSummary.text = if (queueSize > 0) {
+            "Sẵn sàng: $products sản phẩm · $queueSize lượt bắn (+ Enter)"
+        } else {
+            "Chưa có danh sách mã — bấm 'Đồng bộ ngay' bên dưới"
+        }
     }
 
     private fun refreshOverlayButtonState() {

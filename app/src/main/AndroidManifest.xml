@@ -76,5 +76,18 @@
                 android:value="Floating touch overlay for QRBatch Auto Clicker" />
         </service>
 
+        <service
+            android:name=".BarcodeImeService"
+            android:exported="true"
+            android:label="@string/barcode_ime_label"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/barcode_ime_method" />
+        </service>
+
     </application>
 </manifest>
