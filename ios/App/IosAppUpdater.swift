@@ -52,13 +52,23 @@ enum IosAppUpdater {
             let ipaAsset = assets.first { asset in
                 guard let name = asset["name"] as? String,
                       let dl = asset["browser_download_url"] as? String else { return false }
-                return name.lowercased().hasSuffix(".ipa") && dl.hasPrefix("https://")
+                let size = (asset["size"] as? NSNumber)?.int64Value ?? 0
+                return name.lowercased().hasSuffix(".ipa") && dl.hasPrefix("https://") && size > 10_000
             }
 
-            let ipaUrl = (ipaAsset?["browser_download_url"] as? String) ?? "https://github.com/\(repo)/releases/latest/download/QRBatch-iOS-Keyboard.ipa"
-            let assetName = (ipaAsset?["name"] as? String) ?? "QRBatch-iOS-Keyboard.ipa"
-            let sizeBytes = (ipaAsset?["size"] as? NSNumber)?.int64Value ?? 0
             let isNewer = compareSemver(versionName, BarcodeSharedStore.currentVersionName) > 0
+            guard let validIpaAsset = ipaAsset,
+                  let ipaUrl = validIpaAsset["browser_download_url"] as? String else {
+                let msg = isNewer
+                    ? "Bản \(tagName) đang được GitHub Actions biên dịch file .IPA (~2-3 phút). Vui lòng bấm kiểm tra lại sau ít phút."
+                    : "Bản phát hành \(tagName) chưa có file .IPA."
+                let err = NSError(domain: "QRBatchUpdater", code: 202, userInfo: [NSLocalizedDescriptionKey: msg])
+                DispatchQueue.main.async { completion(.failure(err)) }
+                return
+            }
+
+            let assetName = (validIpaAsset["name"] as? String) ?? "QRBatch-iOS-Keyboard.ipa"
+            let sizeBytes = (validIpaAsset["size"] as? NSNumber)?.int64Value ?? 0
 
             let info = IosReleaseUpdateInfo(
                 tagName: tagName,
@@ -105,7 +115,9 @@ enum IosAppUpdater {
     }
 
     static func preferredOneTapInstaller(for ipaUrl: String) -> (name: String, url: URL)? {
-        guard let encoded = ipaUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=?+#%")
+        guard let encoded = ipaUrl.addingPercentEncoding(withAllowedCharacters: allowed) else {
             return nil
         }
         let candidates: [(String, String)] = [
