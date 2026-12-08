@@ -1,4 +1,4 @@
-# QRBatch Máy bắn mã vạch cho iPhone / iOS (v1.9.7)
+# QRBatch Máy bắn mã vạch cho iPhone / iOS (v1.9.8)
 
 Ứng dụng iOS kèm **Bàn phím tùy chỉnh (Custom Keyboard Extension)** đồng bộ trực tiếp danh sách Mã sản phẩm + Số lượng từ QRBatch Web qua Firebase, sau đó tự điền từng mã + nhấn `Enter` chuẩn 100% giống máy bắn mã vạch.
 

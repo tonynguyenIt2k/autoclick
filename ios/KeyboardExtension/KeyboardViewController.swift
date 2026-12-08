@@ -40,10 +40,6 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
     }
 
-    deinit {
-        stopAutoFire()
-    }
-
     private func buildScannerDeck() {
         view.backgroundColor = hexColor("#0B1120")
 

@@ -36,7 +36,7 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("QRBatch Máy bắn mã vạch")
                                     .font(.headline)
-                                Text("Phiên bản v1.9.7 · Bàn phím iOS")
+                                Text("Phiên bản v1.9.8 · Bàn phím iOS")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
