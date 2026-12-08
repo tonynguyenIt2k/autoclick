@@ -173,7 +173,7 @@ final class KeyboardViewController: UIInputViewController {
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(rootStack)
 
-        let hc = view.heightAnchor.constraint(equalToConstant: 230)
+        let hc = view.heightAnchor.constraint(equalToConstant: 244)
         hc.priority = UILayoutPriority(999)
         hc.isActive = true
         heightConstraint = hc
@@ -315,6 +315,8 @@ final class KeyboardViewController: UIInputViewController {
         delaySelectContainer.layer.borderWidth = 1
         delaySelectContainer.translatesAutoresizingMaskIntoConstraints = false
         delaySelectContainer.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        delaySelectContainer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        delaySelectContainer.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         delaySelectContainer.addTarget(self, action: #selector(handleToggleDelayPicker), for: .touchUpInside)
 
         delayClockIcon.image = UIImage(systemName: "clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
@@ -323,7 +325,11 @@ final class KeyboardViewController: UIInputViewController {
         delayClockIcon.widthAnchor.constraint(equalToConstant: 16).isActive = true
         delayClockIcon.heightAnchor.constraint(equalToConstant: 16).isActive = true
 
-        delayValueLabel.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        delayValueLabel.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+        delayValueLabel.adjustsFontSizeToFitWidth = true
+        delayValueLabel.minimumScaleFactor = 0.85
+        delayValueLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        delayValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         delayValueLabel.translatesAutoresizingMaskIntoConstraints = false
 
         delayChevronIcon.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
@@ -704,6 +710,7 @@ final class KeyboardViewController: UIInputViewController {
         if delayOverlayBackdrop.isHidden {
             let p = AppleDeckPalette.resolve(isDark: isDarkActive())
             refreshDelayOptionButtons(palette: p)
+            view.bringSubviewToFront(delayOverlayBackdrop)
             delayOverlayBackdrop.isHidden = false
             delayOverlayBackdrop.alpha = 0
             UIView.animate(withDuration: 0.14) {

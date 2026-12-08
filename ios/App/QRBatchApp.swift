@@ -31,6 +31,8 @@ final class AppViewModel: ObservableObject {
     @Published var syncStatusText: String = "Sẵn sàng đồng bộ danh sách từ QRBatch Web"
     @Published var isSyncing: Bool = false
     @Published var themeMode: KeyboardThemeMode
+    @Published var fireIntervalMs: Int
+    @Published var autoEnterEnabled: Bool
 
     // Update checker state
     @Published var checkingUpdate: Bool = false
@@ -63,6 +65,8 @@ final class AppViewModel: ObservableObject {
         self.queueCount = store.loadExpandedQueue().count
         self.lastSyncLabel = store.getLastSyncLabel()
         self.themeMode = store.getThemeMode()
+        self.fireIntervalMs = store.getFireIntervalMs()
+        self.autoEnterEnabled = store.getSubmitMode().isActive
     }
 
     func refreshFromStore() {
@@ -74,11 +78,32 @@ final class AppViewModel: ObservableObject {
         queueCount = store.loadExpandedQueue().count
         lastSyncLabel = store.getLastSyncLabel()
         themeMode = store.getThemeMode()
+        fireIntervalMs = store.getFireIntervalMs()
+        autoEnterEnabled = store.getSubmitMode().isActive
     }
 
     func setThemeMode(_ mode: KeyboardThemeMode) {
         store.setThemeMode(mode)
         themeMode = mode
+    }
+
+    func setFireIntervalMs(_ ms: Int) {
+        let clamped = max(150, min(10000, ms))
+        store.setFireIntervalMs(clamped)
+        fireIntervalMs = clamped
+    }
+
+    func setAutoEnterEnabled(_ enabled: Bool) {
+        store.setSubmitMode(enabled ? .enter : .none)
+        autoEnterEnabled = enabled
+    }
+
+    var formattedDelayLabel: String {
+        let sec = Double(fireIntervalMs) / 1000.0
+        if fireIntervalMs % 100 == 0 {
+            return String(format: "%.1fs / mã", sec)
+        }
+        return String(format: "%.2fs / mã", sec)
     }
 
     func completeWelcome() {
@@ -668,6 +693,24 @@ struct AuthGateView: View {
 
 // MARK: - 3. Tab 1: Dashboard (Status, Sync, Keyboard Guide, Live Test)
 struct DashboardTabView: View {
+    private struct IosDelayPreset: Identifiable {
+        let ms: Int
+        let label: String
+        var id: Int { ms }
+    }
+
+    private static let delayPresets: [IosDelayPreset] = [
+        IosDelayPreset(ms: 150, label: "0.15s"),
+        IosDelayPreset(ms: 250, label: "0.25s"),
+        IosDelayPreset(ms: 400, label: "0.4s"),
+        IosDelayPreset(ms: 600, label: "0.6s"),
+        IosDelayPreset(ms: 1000, label: "1.0s"),
+        IosDelayPreset(ms: 1500, label: "1.5s"),
+        IosDelayPreset(ms: 2000, label: "2.0s"),
+        IosDelayPreset(ms: 3000, label: "3.0s"),
+        IosDelayPreset(ms: 5000, label: "5.0s"),
+    ]
+
     @ObservedObject var model: AppViewModel
     @State private var copiedNotice: Bool = false
     @State private var testInput: String = ""
@@ -791,6 +834,94 @@ struct DashboardTabView: View {
                                     .cornerRadius(10)
                             }
                         }
+                    }
+                    .padding(16)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(14)
+
+                    // Delay / Speed Configuration Card (synced with iOS Keyboard)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Label("Tốc độ bắn mã (giây / mã)", systemImage: "clock")
+                                .font(.subheadline.bold())
+                            Spacer()
+                            Text(model.formattedDelayLabel)
+                                .font(.system(.caption, design: .monospaced).bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(Color(red: 0.114, green: 0.306, blue: 0.847).opacity(0.14))
+                                .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                .cornerRadius(8)
+                        }
+
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                            ForEach(Self.delayPresets) { preset in
+                                let isSelected = model.fireIntervalMs == preset.ms
+                                Button {
+                                    model.setFireIntervalMs(preset.ms)
+                                } label: {
+                                    Text("\(preset.label) / mã")
+                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            isSelected
+                                                ? Color(red: 0.114, green: 0.306, blue: 0.847)
+                                                : Color(UIColor.tertiarySystemBackground)
+                                        )
+                                        .foregroundColor(isSelected ? .white : .primary)
+                                        .cornerRadius(10)
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                model.setFireIntervalMs(model.fireIntervalMs - 50)
+                            } label: {
+                                Image(systemName: "minus")
+                                    .font(.caption.bold())
+                                    .frame(width: 32, height: 32)
+                                    .background(Color(UIColor.tertiarySystemBackground))
+                                    .cornerRadius(8)
+                            }
+
+                            Slider(
+                                value: Binding(
+                                    get: { min(5.0, max(0.15, Double(model.fireIntervalMs) / 1000.0)) },
+                                    set: { model.setFireIntervalMs(Int(($0 * 20.0).rounded()) * 50) }
+                                ),
+                                in: 0.15...5.0,
+                                step: 0.05
+                            )
+                            .tint(Color(red: 0.114, green: 0.306, blue: 0.847))
+
+                            Button {
+                                model.setFireIntervalMs(model.fireIntervalMs + 50)
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.caption.bold())
+                                    .frame(width: 32, height: 32)
+                                    .background(Color(UIColor.tertiarySystemBackground))
+                                    .cornerRadius(8)
+                            }
+                        }
+
+                        Divider()
+
+                        Toggle(isOn: Binding(
+                            get: { model.autoEnterEnabled },
+                            set: { model.setAutoEnterEnabled($0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Tự động nhấn Enter sau mỗi mã")
+                                    .font(.footnote.weight(.semibold))
+                                Text("Đồng bộ trực tiếp với nút Enter trên bàn phím QRBatch")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .tint(Color(red: 0.114, green: 0.306, blue: 0.847))
                     }
                     .padding(16)
                     .background(Color(UIColor.secondarySystemBackground))
