@@ -30,13 +30,28 @@ struct ContentView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Header Summary Card
+                    // Header Summary Card with Brand Logo Badge
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color(red: 0.145, green: 0.388, blue: 0.922), Color(red: 0.114, green: 0.306, blue: 0.847)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .frame(width: 40, height: 40)
+                                Image(systemName: "qrcode")
+                                    .font(.system(size: 20, weight: .bold))
+                                    .foregroundColor(.white)
+                            }
+
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text("QRBatch Máy bắn mã vạch")
                                     .font(.headline)
-                                Text("Phiên bản v1.9.8 · Bàn phím iOS")
+                                Text("Phiên bản v1.9.9 · Bàn phím iOS")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
@@ -89,7 +104,7 @@ struct ContentView: View {
                                 Image(systemName: "qrcode.viewfinder")
                                     .font(.system(size: 18, weight: .semibold))
                                     .frame(width: 42, height: 42)
-                                    .background(Color.blue)
+                                    .background(Color(red: 0.114, green: 0.306, blue: 0.847))
                                     .foregroundColor(.white)
                                     .cornerRadius(10)
                             }
@@ -111,7 +126,7 @@ struct ContentView: View {
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 11)
-                                .background(Color.blue)
+                                .background(Color(red: 0.114, green: 0.306, blue: 0.847))
                                 .foregroundColor(.white)
                                 .cornerRadius(10)
                             }

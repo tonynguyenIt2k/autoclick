@@ -1,6 +1,6 @@
-# QRBatch Máy bắn mã vạch cho iPhone / iOS (v1.9.8)
+# QRBatch Máy bắn mã vạch cho iPhone / iOS (v1.9.9)
 
-Ứng dụng iOS kèm **Bàn phím tùy chỉnh (Custom Keyboard Extension)** đồng bộ trực tiếp danh sách Mã sản phẩm + Số lượng từ QRBatch Web qua Firebase, sau đó tự điền từng mã + nhấn `Enter` chuẩn 100% giống máy bắn mã vạch.
+Ứng dụng iOS kèm **Bàn phím tùy chỉnh (Custom Keyboard Extension — Apple Style)** hỗ trợ giao diện Sáng / Tối / Theo hệ thống, đồng bộ trực tiếp danh sách Mã sản phẩm + Số lượng từ QRBatch Web qua Firebase, sau đó tự điền từng mã + nhấn `Enter` chuẩn 100% giống máy bắn mã vạch.
 
 ## Cách cài file `QRBatch-iOS-Keyboard.ipa` lên iPhone
 1. Tải file **`QRBatch-iOS-Keyboard.ipa`** từ mục **GitHub Releases** (hoặc tải trực tiếp ngay trên web QRBatch).

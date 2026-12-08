@@ -1,6 +1,86 @@
 import UIKit
 
+private struct AppleDeckPalette {
+    let background: UIColor
+    let surfaceVariant: UIColor
+    let skuBoxBg: UIColor
+    let onSurface: UIColor
+    let onSurfaceVariant: UIColor
+    let outlineVariant: UIColor
+    let primary: UIColor
+    let primaryContainer: UIColor
+    let onPrimaryContainer: UIColor
+    let skuCodeColor: UIColor
+    let cobalt: UIColor
+    let syncGreen: UIColor
+    let darkOnPrimary: UIColor
+    let pinAmber: UIColor
+    let deleteRed: UIColor
+
+    static func resolve(isDark: Bool) -> AppleDeckPalette {
+        if isDark {
+            return AppleDeckPalette(
+                background: Self.hex("#0F1117"),
+                surfaceVariant: Self.hex("#181B24"),
+                skuBoxBg: Self.hex("#181B24"),
+                onSurface: Self.hex("#F9FAFB"),
+                onSurfaceVariant: Self.hex("#9CA3AF"),
+                outlineVariant: Self.hex("#2D3240"),
+                primary: Self.hex("#60A5FA"),
+                primaryContainer: Self.hex("#1E3A8A"),
+                onPrimaryContainer: Self.hex("#DBEAFE"),
+                skuCodeColor: Self.hex("#10B981"),
+                cobalt: Self.hex("#1D4ED8"),
+                syncGreen: Self.hex("#10B981"),
+                darkOnPrimary: Self.hex("#0F172A"),
+                pinAmber: Self.hex("#B45309"),
+                deleteRed: Self.hex("#DC2626")
+            )
+        } else {
+            return AppleDeckPalette(
+                background: Self.hex("#FFFFFF"),
+                surfaceVariant: Self.hex("#F3F4F6"),
+                skuBoxBg: Self.hex("#F8F9FB"),
+                onSurface: Self.hex("#111827"),
+                onSurfaceVariant: Self.hex("#6A707E"),
+                outlineVariant: Self.hex("#E5E7EB"),
+                primary: Self.hex("#1D4ED8"),
+                primaryContainer: Self.hex("#EFF6FF"),
+                onPrimaryContainer: Self.hex("#1E40AF"),
+                skuCodeColor: Self.hex("#1D4ED8"),
+                cobalt: Self.hex("#1D4ED8"),
+                syncGreen: Self.hex("#10B981"),
+                darkOnPrimary: Self.hex("#0F172A"),
+                pinAmber: Self.hex("#B45309"),
+                deleteRed: Self.hex("#DC2626")
+            )
+        }
+    }
+
+    static func hex(_ hex: String) -> UIColor {
+        let clean = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var rgb: UInt64 = 0
+        Scanner(string: clean).scanHexInt64(&rgb)
+        let r = CGFloat((rgb & 0xFF0000) >> 16) / 255.0
+        let g = CGFloat((rgb & 0x00FF00) >> 8) / 255.0
+        let b = CGFloat(rgb & 0x0000FF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
 final class KeyboardViewController: UIInputViewController {
+
+    private let delayOptions: [(ms: Int, shortLabel: String, fullLabel: String)] = [
+        (150, "0.15s", "0.15s / mã"),
+        (250, "0.25s", "0.25s / mã"),
+        (400, "0.4s", "0.4s / mã"),
+        (600, "0.6s", "0.6s / mã"),
+        (1000, "1.0s", "1.0s / mã"),
+        (1500, "1.5s", "1.5s / mã"),
+        (2000, "2.0s", "2.0s / mã"),
+        (3000, "3.0s", "3.0s / mã"),
+        (5000, "5.0s", "5.0s / mã"),
+    ]
 
     private let store = BarcodeSharedStore.shared
     private var queue: [ScanStepEntry] = []
@@ -9,25 +89,55 @@ final class KeyboardViewController: UIInputViewController {
     private var isSyncing: Bool = false
     private var statusMessage: String = ""
     private var autoFireTimer: Timer?
-
-    private let statusDot = UIView()
-    private let counterLabel = UILabel()
-    private let codePreviewLabel = UILabel()
-    private let namePreviewLabel = UILabel()
-    private let playPauseButton = UIButton(type: .system)
-    private let submitModeButton = UIButton(type: .system)
-    private var speedButtons: [(Int, UIButton)] = []
     private var heightConstraint: NSLayoutConstraint?
+
+    // Row 1
+    private let statusDot = UIView()
+    private let progressLabel = UILabel()
+    private let globeButton = UIButton(type: .system)
+    private let syncPillButton = UIButton(type: .system)
+    private let resetPillButton = UIButton(type: .system)
+    private let themePillButton = UIButton(type: .system)
+
+    // Row 2
+    private let skuBox = UIView()
+    private let skuCodeLabel = UILabel()
+    private let skuSeqLabel = UILabel()
+    private let statusSubLabel = UILabel()
+
+    // Row 3
+    private let prevButton = UIButton(type: .system)
+    private let playPauseButton = UIButton(type: .system)
+    private let stepOneButton = UIButton(type: .system)
+    private let nextButton = UIButton(type: .system)
+
+    // Row 4
+    private let delaySelectContainer = UIControl()
+    private let delayClockIcon = UIImageView()
+    private let delayValueLabel = UILabel()
+    private let delayChevronIcon = UIImageView()
+    private let enterToggleButton = UIButton(type: .system)
+    private let backspaceButton = UIButton(type: .system)
+    private let returnKeyButton = UIButton(type: .system)
+
+    // In-keyboard Apple-style Delay Picker Overlay
+    private let delayOverlayBackdrop = UIView()
+    private let delayOverlayCard = UIView()
+    private let delayOverlayTitle = UILabel()
+    private let delayOverlayCloseBtn = UIButton(type: .system)
+    private var delayOptionButtons: [(ms: Int, button: UIButton)] = []
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        buildScannerDeck()
+        buildAppleScannerDeck()
+        buildDelayPickerOverlay()
         reloadFromStore()
         refreshUI()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        globeButton.isHidden = !needsInputModeSwitchKey
         reloadFromStore()
         refreshUI()
         if queue.isEmpty && !isSyncing && hasFullAccess && !store.getChannelId().isEmpty {
@@ -37,31 +147,45 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         stopAutoFire()
+        hideDelayPicker()
         super.viewWillDisappear(animated)
     }
 
-    private func buildScannerDeck() {
-        view.backgroundColor = hexColor("#0B1120")
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if store.getThemeMode() == .system {
+            applyTheme()
+        }
+    }
 
+    private func isDarkActive() -> Bool {
+        switch store.getThemeMode() {
+        case .dark: return true
+        case .light: return false
+        case .system: return traitCollection.userInterfaceStyle == .dark
+        }
+    }
+
+    private func buildAppleScannerDeck() {
         let rootStack = UIStackView()
         rootStack.axis = .vertical
-        rootStack.spacing = 8
+        rootStack.spacing = 12
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(rootStack)
 
-        let hc = view.heightAnchor.constraint(equalToConstant: 224)
+        let hc = view.heightAnchor.constraint(equalToConstant: 230)
         hc.priority = UILayoutPriority(999)
         hc.isActive = true
         heightConstraint = hc
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
-            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
-            rootStack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -10),
+            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
+            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
+            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+            rootStack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -14),
         ])
 
-        // Row 1: Status bar
+        // MARK: Row 1 — Top Status & Utility Bar
         let topRow = UIStackView()
         topRow.axis = .horizontal
         topRow.alignment = .center
@@ -69,132 +193,405 @@ final class KeyboardViewController: UIInputViewController {
 
         statusDot.translatesAutoresizingMaskIntoConstraints = false
         statusDot.layer.cornerRadius = 4
-        statusDot.backgroundColor = hexColor("#64748B")
         NSLayoutConstraint.activate([
             statusDot.widthAnchor.constraint(equalToConstant: 8),
             statusDot.heightAnchor.constraint(equalToConstant: 8),
         ])
 
-        counterLabel.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .bold)
-        counterLabel.textColor = hexColor("#F8FAFC")
-        counterLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        progressLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        progressLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let syncBtn = makeSmallChip(title: "↻ Đồng bộ", bg: "#1E293B", fg: "#93C5FD", action: #selector(handleSyncTap))
-        let resetBtn = makeSmallChip(title: "↺ 0", bg: "#1E293B", fg: "#CBD5E1", action: #selector(handleResetTap))
-        let globeBtn = makeSmallChip(title: "🌐 Phím", bg: "#1E293B", fg: "#F8FAFC", action: #selector(handleSwitchKeyboard))
+        configureCompactSymbolButton(globeButton, symbol: "globe", size: 13)
+        globeButton.layer.cornerRadius = 14
+        globeButton.layer.borderWidth = 1
+        globeButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            globeButton.widthAnchor.constraint(equalToConstant: 28),
+            globeButton.heightAnchor.constraint(equalToConstant: 28),
+        ])
+        globeButton.addTarget(self, action: #selector(handleSwitchKeyboard), for: .touchUpInside)
+        globeButton.isHidden = !needsInputModeSwitchKey
+
+        let topSpacer = UIView()
+        topSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        configureTopPill(syncPillButton, symbol: "arrow.triangle.2.circlepath", title: "Đồng bộ", action: #selector(handleSyncTap))
+        configureTopPill(resetPillButton, symbol: "arrow.counterclockwise", title: "0", action: #selector(handleResetTap))
+        configureTopPill(themePillButton, symbol: "circle.lefthalf.filled", title: "Hệ thống", action: #selector(handleCycleThemeTap))
+
+        let pillsStack = UIStackView(arrangedSubviews: [syncPillButton, resetPillButton, themePillButton])
+        pillsStack.axis = .horizontal
+        pillsStack.alignment = .center
+        pillsStack.spacing = 4
 
         topRow.addArrangedSubview(statusDot)
-        topRow.addArrangedSubview(counterLabel)
-        topRow.addArrangedSubview(syncBtn)
-        topRow.addArrangedSubview(resetBtn)
-        topRow.addArrangedSubview(globeBtn)
+        topRow.addArrangedSubview(progressLabel)
+        topRow.addArrangedSubview(globeButton)
+        topRow.addArrangedSubview(topSpacer)
+        topRow.addArrangedSubview(pillsStack)
         rootStack.addArrangedSubview(topRow)
 
-        // Row 2: Current SKU preview card
-        let previewCard = UIView()
-        previewCard.backgroundColor = hexColor("#111827")
-        previewCard.layer.cornerRadius = 11
-        previewCard.layer.borderWidth = 1
-        previewCard.layer.borderColor = hexColor("#2A364F").cgColor
+        // MARK: Row 2 — Active SKU Display Box
+        skuBox.layer.cornerRadius = 14
+        skuBox.layer.borderWidth = 1
+        skuBox.translatesAutoresizingMaskIntoConstraints = false
 
-        let previewStack = UIStackView()
-        previewStack.axis = .vertical
-        previewStack.spacing = 2
-        previewStack.translatesAutoresizingMaskIntoConstraints = false
-        previewCard.addSubview(previewStack)
+        let skuVStack = UIStackView()
+        skuVStack.axis = .vertical
+        skuVStack.spacing = 4
+        skuVStack.translatesAutoresizingMaskIntoConstraints = false
+        skuBox.addSubview(skuVStack)
 
         NSLayoutConstraint.activate([
-            previewStack.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: 8),
-            previewStack.bottomAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: -8),
-            previewStack.leadingAnchor.constraint(equalTo: previewCard.leadingAnchor, constant: 12),
-            previewStack.trailingAnchor.constraint(equalTo: previewCard.trailingAnchor, constant: -12),
+            skuVStack.topAnchor.constraint(equalTo: skuBox.topAnchor, constant: 10),
+            skuVStack.bottomAnchor.constraint(equalTo: skuBox.bottomAnchor, constant: -10),
+            skuVStack.leadingAnchor.constraint(equalTo: skuBox.leadingAnchor, constant: 12),
+            skuVStack.trailingAnchor.constraint(equalTo: skuBox.trailingAnchor, constant: -12),
         ])
 
-        codePreviewLabel.font = UIFont.monospacedSystemFont(ofSize: 14, weight: .bold)
-        codePreviewLabel.textColor = hexColor("#6EE7B7")
-        codePreviewLabel.lineBreakMode = .byTruncatingMiddle
+        let skuTopLine = UIStackView()
+        skuTopLine.axis = .horizontal
+        skuTopLine.alignment = .center
+        skuTopLine.spacing = 8
 
-        namePreviewLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
-        namePreviewLabel.textColor = hexColor("#94A3B8")
-        namePreviewLabel.lineBreakMode = .byTruncatingTail
+        skuCodeLabel.font = UIFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
+        skuCodeLabel.lineBreakMode = .byTruncatingMiddle
+        skuCodeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        previewStack.addArrangedSubview(codePreviewLabel)
-        previewStack.addArrangedSubview(namePreviewLabel)
-        rootStack.addArrangedSubview(previewCard)
+        skuSeqLabel.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .medium)
+        skuSeqLabel.setContentHuggingPriority(.required, for: .horizontal)
+        skuSeqLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        // Row 3: Primary transport controls
+        skuTopLine.addArrangedSubview(skuCodeLabel)
+        skuTopLine.addArrangedSubview(skuSeqLabel)
+
+        statusSubLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        statusSubLabel.lineBreakMode = .byTruncatingTail
+
+        skuVStack.addArrangedSubview(skuTopLine)
+        skuVStack.addArrangedSubview(statusSubLabel)
+        rootStack.addArrangedSubview(skuBox)
+
+        // MARK: Row 3 — Primary Transport & Action Row (44pt | 1fr | 1fr | 44pt)
         let actionRow = UIStackView()
         actionRow.axis = .horizontal
-        actionRow.spacing = 6
-        actionRow.distribution = .fill
+        actionRow.alignment = .fill
+        actionRow.spacing = 8
 
-        let prevBtn = makeActionButton(title: "◀", bg: "#1E293B", fg: "#E2E8F0", border: "#334155", action: #selector(handlePrevTap))
-        prevBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
+        configureSquareNavButton(prevButton, symbol: "chevron.left", action: #selector(handlePrevTap))
+        configureSquareNavButton(nextButton, symbol: "chevron.right", action: #selector(handleNextTap))
 
-        playPauseButton.setTitle("▶ Tự bắn", for: .normal)
-        playPauseButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .bold)
-        playPauseButton.setTitleColor(.white, for: .normal)
-        playPauseButton.backgroundColor = hexColor("#2563EB")
-        playPauseButton.layer.cornerRadius = 11
-        playPauseButton.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        playPauseButton.layer.cornerRadius = 12
+        playPauseButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        playPauseButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        playPauseButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 5)
+        playPauseButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: 0)
         playPauseButton.addTarget(self, action: #selector(handleToggleAutoFire), for: .touchUpInside)
 
-        let stepOneBtn = makeActionButton(title: "+1 Mã ↵", bg: "#059669", fg: "#FFFFFF", border: nil, action: #selector(handleStepOneTap))
-        stepOneBtn.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        stepOneButton.layer.cornerRadius = 12
+        stepOneButton.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        stepOneButton.setTitle("+1 Mã", for: .normal)
+        let retImg = UIImage(systemName: "return", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        stepOneButton.setImage(retImg, for: .normal)
+        stepOneButton.semanticContentAttribute = .forceRightToLeft
+        stepOneButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: 5, bottom: 0, right: 0)
+        stepOneButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        stepOneButton.addTarget(self, action: #selector(handleStepOneTap), for: .touchUpInside)
 
-        let nextBtn = makeActionButton(title: "▶", bg: "#1E293B", fg: "#E2E8F0", border: "#334155", action: #selector(handleNextTap))
-        nextBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
-
-        actionRow.addArrangedSubview(prevBtn)
+        actionRow.addArrangedSubview(prevButton)
         actionRow.addArrangedSubview(playPauseButton)
-        actionRow.addArrangedSubview(stepOneBtn)
-        actionRow.addArrangedSubview(nextBtn)
+        actionRow.addArrangedSubview(stepOneButton)
+        actionRow.addArrangedSubview(nextButton)
+        playPauseButton.widthAnchor.constraint(equalTo: stepOneButton.widthAnchor).isActive = true
         rootStack.addArrangedSubview(actionRow)
 
-        // Row 4: Speed presets + Submit Mode + Clear + Manual Enter
+        // MARK: Row 4 — Bottom Controls: Seconds Select + Compact Keycaps
         let bottomRow = UIStackView()
         bottomRow.axis = .horizontal
-        bottomRow.spacing = 4
-        bottomRow.distribution = .fill
+        bottomRow.alignment = .center
+        bottomRow.spacing = 8
 
-        let speedStack = UIStackView()
-        speedStack.axis = .horizontal
-        speedStack.spacing = 4
-        speedStack.distribution = .fillEqually
+        delaySelectContainer.layer.cornerRadius = 12
+        delaySelectContainer.layer.borderWidth = 1
+        delaySelectContainer.translatesAutoresizingMaskIntoConstraints = false
+        delaySelectContainer.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        delaySelectContainer.addTarget(self, action: #selector(handleToggleDelayPicker), for: .touchUpInside)
 
-        let presets: [(Int, String)] = [(300, "0.3s"), (500, "0.5s"), (800, "0.8s"), (1200, "1.2s")]
-        speedButtons.removeAll()
-        for (ms, label) in presets {
-            let btn = UIButton(type: .system)
-            btn.setTitle(label, for: .normal)
-            btn.titleLabel?.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .bold)
-            btn.layer.cornerRadius = 8
-            btn.layer.borderWidth = 1
-            btn.heightAnchor.constraint(equalToConstant: 34).isActive = true
-            btn.tag = ms
-            btn.addTarget(self, action: #selector(handleSpeedChipTap(_:)), for: .touchUpInside)
-            speedButtons.append((ms, btn))
-            speedStack.addArrangedSubview(btn)
+        delayClockIcon.image = UIImage(systemName: "clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        delayClockIcon.contentMode = .scaleAspectFit
+        delayClockIcon.translatesAutoresizingMaskIntoConstraints = false
+        delayClockIcon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        delayClockIcon.heightAnchor.constraint(equalToConstant: 16).isActive = true
+
+        delayValueLabel.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+        delayValueLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        delayChevronIcon.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        delayChevronIcon.contentMode = .scaleAspectFit
+        delayChevronIcon.translatesAutoresizingMaskIntoConstraints = false
+        delayChevronIcon.widthAnchor.constraint(equalToConstant: 12).isActive = true
+        delayChevronIcon.heightAnchor.constraint(equalToConstant: 14).isActive = true
+
+        let delayInner = UIStackView(arrangedSubviews: [delayClockIcon, delayValueLabel, delayChevronIcon])
+        delayInner.axis = .horizontal
+        delayInner.alignment = .center
+        delayInner.spacing = 6
+        delayInner.isUserInteractionEnabled = false
+        delayInner.translatesAutoresizingMaskIntoConstraints = false
+        delaySelectContainer.addSubview(delayInner)
+
+        NSLayoutConstraint.activate([
+            delayInner.leadingAnchor.constraint(equalTo: delaySelectContainer.leadingAnchor, constant: 10),
+            delayInner.trailingAnchor.constraint(equalTo: delaySelectContainer.trailingAnchor, constant: -10),
+            delayInner.centerYAnchor.constraint(equalTo: delaySelectContainer.centerYAnchor),
+        ])
+
+        // Compact Keycaps on right
+        let enterImg = UIImage(systemName: "return", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold))
+        enterToggleButton.setImage(enterImg, for: .normal)
+        enterToggleButton.setTitle(" Enter", for: .normal)
+        enterToggleButton.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        enterToggleButton.layer.cornerRadius = 8
+        enterToggleButton.layer.borderWidth = 1
+        enterToggleButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 9, bottom: 0, right: 9)
+        enterToggleButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        enterToggleButton.setContentHuggingPriority(.required, for: .horizontal)
+        enterToggleButton.addTarget(self, action: #selector(handleEnterToggleTap), for: .touchUpInside)
+
+        configureCompactKeycap(backspaceButton, symbol: "delete.left", action: #selector(handleClearTap))
+        configureCompactKeycap(returnKeyButton, symbol: "return.left", action: #selector(handleManualEnterTap))
+
+        let keycapsStack = UIStackView(arrangedSubviews: [enterToggleButton, backspaceButton, returnKeyButton])
+        keycapsStack.axis = .horizontal
+        keycapsStack.alignment = .center
+        keycapsStack.spacing = 4
+        keycapsStack.setContentHuggingPriority(.required, for: .horizontal)
+
+        bottomRow.addArrangedSubview(delaySelectContainer)
+        bottomRow.addArrangedSubview(keycapsStack)
+        rootStack.addArrangedSubview(bottomRow)
+    }
+
+    private func buildDelayPickerOverlay() {
+        delayOverlayBackdrop.translatesAutoresizingMaskIntoConstraints = false
+        delayOverlayBackdrop.isHidden = true
+        view.addSubview(delayOverlayBackdrop)
+
+        NSLayoutConstraint.activate([
+            delayOverlayBackdrop.topAnchor.constraint(equalTo: view.topAnchor),
+            delayOverlayBackdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            delayOverlayBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            delayOverlayBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+
+        delayOverlayCard.translatesAutoresizingMaskIntoConstraints = false
+        delayOverlayCard.layer.cornerRadius = 16
+        delayOverlayCard.layer.borderWidth = 1
+        delayOverlayBackdrop.addSubview(delayOverlayCard)
+
+        NSLayoutConstraint.activate([
+            delayOverlayCard.topAnchor.constraint(equalTo: delayOverlayBackdrop.topAnchor, constant: 10),
+            delayOverlayCard.bottomAnchor.constraint(equalTo: delayOverlayBackdrop.bottomAnchor, constant: -10),
+            delayOverlayCard.leadingAnchor.constraint(equalTo: delayOverlayBackdrop.leadingAnchor, constant: 12),
+            delayOverlayCard.trailingAnchor.constraint(equalTo: delayOverlayBackdrop.trailingAnchor, constant: -12),
+        ])
+
+        let header = UIStackView()
+        header.axis = .horizontal
+        header.alignment = .center
+
+        delayOverlayTitle.text = "Chọn độ trễ nhập (giây / mã)"
+        delayOverlayTitle.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+
+        delayOverlayCloseBtn.setTitle("Đóng", for: .normal)
+        delayOverlayCloseBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        delayOverlayCloseBtn.addTarget(self, action: #selector(handleCloseDelayPicker), for: .touchUpInside)
+
+        header.addArrangedSubview(delayOverlayTitle)
+        header.addArrangedSubview(delayOverlayCloseBtn)
+
+        let gridVStack = UIStackView()
+        gridVStack.axis = .vertical
+        gridVStack.spacing = 6
+        gridVStack.distribution = .fillEqually
+
+        delayOptionButtons.removeAll()
+        for rowIdx in 0..<3 {
+            let rowStack = UIStackView()
+            rowStack.axis = .horizontal
+            rowStack.spacing = 6
+            rowStack.distribution = .fillEqually
+            for colIdx in 0..<3 {
+                let optIdx = rowIdx * 3 + colIdx
+                guard optIdx < delayOptions.count else { continue }
+                let opt = delayOptions[optIdx]
+                let btn = UIButton(type: .system)
+                btn.setTitle(opt.fullLabel, for: .normal)
+                btn.titleLabel?.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+                btn.layer.cornerRadius = 10
+                btn.layer.borderWidth = 1
+                btn.tag = opt.ms
+                btn.addTarget(self, action: #selector(handleSelectDelayOption(_:)), for: .touchUpInside)
+                delayOptionButtons.append((ms: opt.ms, button: btn))
+                rowStack.addArrangedSubview(btn)
+            }
+            gridVStack.addArrangedSubview(rowStack)
         }
 
-        submitModeButton.titleLabel?.font = UIFont.systemFont(ofSize: 11, weight: .bold)
-        submitModeButton.setTitleColor(hexColor("#93C5FD"), for: .normal)
-        submitModeButton.backgroundColor = hexColor("#1E3258")
-        submitModeButton.layer.cornerRadius = 8
-        submitModeButton.layer.borderWidth = 1
-        submitModeButton.layer.borderColor = hexColor("#2563EB").cgColor
-        submitModeButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        submitModeButton.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        submitModeButton.addTarget(self, action: #selector(handleSubmitModeTap), for: .touchUpInside)
+        let overlayStack = UIStackView(arrangedSubviews: [header, gridVStack])
+        overlayStack.axis = .vertical
+        overlayStack.spacing = 10
+        overlayStack.translatesAutoresizingMaskIntoConstraints = false
+        delayOverlayCard.addSubview(overlayStack)
 
-        let clearBtn = makeIconButton(title: "⌫", bg: "#3B1518", fg: "#FCA5A5", border: "#7F1D1D", action: #selector(handleClearTap))
-        let enterBtn = makeIconButton(title: "↵", bg: "#334155", fg: "#F8FAFC", border: nil, action: #selector(handleManualEnterTap))
+        NSLayoutConstraint.activate([
+            overlayStack.topAnchor.constraint(equalTo: delayOverlayCard.topAnchor, constant: 12),
+            overlayStack.bottomAnchor.constraint(equalTo: delayOverlayCard.bottomAnchor, constant: -12),
+            overlayStack.leadingAnchor.constraint(equalTo: delayOverlayCard.leadingAnchor, constant: 12),
+            overlayStack.trailingAnchor.constraint(equalTo: delayOverlayCard.trailingAnchor, constant: -12),
+        ])
+    }
 
-        bottomRow.addArrangedSubview(speedStack)
-        bottomRow.addArrangedSubview(submitModeButton)
-        bottomRow.addArrangedSubview(clearBtn)
-        bottomRow.addArrangedSubview(enterBtn)
-        rootStack.addArrangedSubview(bottomRow)
+    private func configureTopPill(_ btn: UIButton, symbol: String, title: String, action: Selector) {
+        let img = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium))
+        btn.setImage(img, for: .normal)
+        btn.setTitle(" \(title)", for: .normal)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        btn.layer.cornerRadius = 14
+        btn.layer.borderWidth = 1
+        btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        btn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        btn.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func configureCompactSymbolButton(_ btn: UIButton, symbol: String, size: CGFloat) {
+        let img = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .medium))
+        btn.setImage(img, for: .normal)
+    }
+
+    private func configureSquareNavButton(_ btn: UIButton, symbol: String, action: Selector) {
+        let img = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
+        btn.setImage(img, for: .normal)
+        btn.layer.cornerRadius = 12
+        btn.layer.borderWidth = 1
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            btn.widthAnchor.constraint(equalToConstant: 44),
+            btn.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        btn.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func configureCompactKeycap(_ btn: UIButton, symbol: String, action: Selector) {
+        let img = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
+        btn.setImage(img, for: .normal)
+        btn.layer.cornerRadius = 8
+        btn.layer.borderWidth = 1
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            btn.widthAnchor.constraint(equalToConstant: 36),
+            btn.heightAnchor.constraint(equalToConstant: 36),
+        ])
+        btn.addTarget(self, action: action, for: .touchUpInside)
+    }
+
+    private func applyTheme() {
+        let dark = isDarkActive()
+        let p = AppleDeckPalette.resolve(isDark: dark)
+        let themeMode = store.getThemeMode()
+
+        view.backgroundColor = p.background
+        progressLabel.textColor = p.onSurface
+
+        for pill in [globeButton, syncPillButton, resetPillButton, themePillButton] {
+            pill.backgroundColor = p.surfaceVariant
+            pill.layer.borderColor = p.outlineVariant.cgColor
+            pill.setTitleColor(p.onSurface, for: .normal)
+            pill.tintColor = (pill === themePillButton) ? p.primary : p.onSurfaceVariant
+        }
+
+        let themeImg = UIImage(systemName: themeMode.symbolName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .medium))
+        themePillButton.setImage(themeImg, for: .normal)
+        themePillButton.setTitle(" \(themeMode.label)", for: .normal)
+
+        skuBox.backgroundColor = p.skuBoxBg
+        skuBox.layer.borderColor = p.outlineVariant.cgColor
+        skuCodeLabel.textColor = queue.isEmpty ? p.onSurfaceVariant : p.skuCodeColor
+        skuSeqLabel.textColor = p.skuCodeColor
+        statusSubLabel.textColor = p.onSurfaceVariant
+
+        for nav in [prevButton, nextButton] {
+            nav.backgroundColor = p.surfaceVariant
+            nav.layer.borderColor = p.outlineVariant.cgColor
+            nav.tintColor = p.onSurface
+        }
+
+        playPauseButton.backgroundColor = p.cobalt
+        playPauseButton.setTitleColor(.white, for: .normal)
+        playPauseButton.tintColor = .white
+
+        stepOneButton.backgroundColor = p.syncGreen
+        stepOneButton.setTitleColor(p.darkOnPrimary, for: .normal)
+        stepOneButton.tintColor = p.darkOnPrimary
+
+        delaySelectContainer.backgroundColor = p.surfaceVariant
+        delaySelectContainer.layer.borderColor = p.outlineVariant.cgColor
+        delayClockIcon.tintColor = p.primary
+        delayValueLabel.textColor = p.onSurface
+        delayChevronIcon.tintColor = p.onSurfaceVariant
+
+        let enterActive = store.getSubmitMode().isActive
+        if enterActive {
+            enterToggleButton.backgroundColor = p.primaryContainer
+            enterToggleButton.layer.borderColor = p.primary.cgColor
+            enterToggleButton.setTitleColor(p.onPrimaryContainer, for: .normal)
+            enterToggleButton.tintColor = p.onPrimaryContainer
+        } else {
+            enterToggleButton.backgroundColor = p.surfaceVariant
+            enterToggleButton.layer.borderColor = p.outlineVariant.cgColor
+            enterToggleButton.setTitleColor(p.onSurfaceVariant, for: .normal)
+            enterToggleButton.tintColor = p.onSurfaceVariant
+        }
+
+        backspaceButton.backgroundColor = p.surfaceVariant
+        backspaceButton.layer.borderColor = p.outlineVariant.cgColor
+        backspaceButton.tintColor = p.deleteRed
+
+        returnKeyButton.backgroundColor = p.surfaceVariant
+        returnKeyButton.layer.borderColor = p.outlineVariant.cgColor
+        returnKeyButton.tintColor = p.onSurfaceVariant
+
+        // Delay Picker Overlay Theme
+        delayOverlayBackdrop.backgroundColor = dark ? UIColor.black.withAlphaComponent(0.55) : UIColor.black.withAlphaComponent(0.22)
+        delayOverlayCard.backgroundColor = p.background
+        delayOverlayCard.layer.borderColor = p.outlineVariant.cgColor
+        delayOverlayTitle.textColor = p.onSurface
+        delayOverlayCloseBtn.setTitleColor(p.primary, for: .normal)
+        refreshDelayOptionButtons(palette: p)
+    }
+
+    private func refreshDelayOptionButtons(palette p: AppleDeckPalette) {
+        let activeMs = store.getFireIntervalMs()
+        for (ms, btn) in delayOptionButtons {
+            let selected = (ms == activeMs)
+            if selected {
+                btn.backgroundColor = p.primaryContainer
+                btn.layer.borderColor = p.primary.cgColor
+                btn.setTitleColor(p.onPrimaryContainer, for: .normal)
+            } else {
+                btn.backgroundColor = p.surfaceVariant
+                btn.layer.borderColor = p.outlineVariant.cgColor
+                btn.setTitleColor(p.onSurface, for: .normal)
+            }
+        }
+    }
+
+    private func formattedDelayLabel(_ ms: Int) -> String {
+        if let match = delayOptions.first(where: { $0.ms == ms }) {
+            return match.fullLabel
+        }
+        let sec = Double(ms) / 1000.0
+        return String(format: "%.2gs / mã", sec)
     }
 
     private func reloadFromStore() {
@@ -202,6 +599,7 @@ final class KeyboardViewController: UIInputViewController {
         cursorIndex = min(max(0, store.getCursor()), queue.count)
     }
 
+    // MARK: Actions
     @objc private func handleSyncTap() {
         triggerKeyboardSync(silent: false)
     }
@@ -211,7 +609,7 @@ final class KeyboardViewController: UIInputViewController {
         stopAutoFire()
 
         if !hasFullAccess {
-            statusMessage = "Cần bật 'Cho phép truy cập đầy đủ' trong Cài đặt → Bàn phím → QRBatch"
+            statusMessage = "Bật 'Cho phép truy cập đầy đủ' trong Cài đặt → Bàn phím"
             refreshUI()
             return
         }
@@ -224,7 +622,7 @@ final class KeyboardViewController: UIInputViewController {
 
         let channel = store.getChannelId()
         if channel.isEmpty {
-            statusMessage = "Sao chép mã kênh (qrb_...) từ QRBatch rồi bấm ↻ Đồng bộ"
+            statusMessage = "Sao chép mã kênh (qrb_...) rồi bấm Đồng bộ"
             refreshUI()
             return
         }
@@ -238,7 +636,7 @@ final class KeyboardViewController: UIInputViewController {
             self.isSyncing = false
             self.reloadFromStore()
             self.statusMessage = res.success
-                ? "Đã tải \(res.queueCount) mã bắn (\(res.productCount) SP)"
+                ? "Đã đồng bộ \(res.queueCount) mã bắn (\(res.productCount) SP)"
                 : res.message
             self.refreshUI()
         }
@@ -248,7 +646,13 @@ final class KeyboardViewController: UIInputViewController {
         stopAutoFire()
         cursorIndex = 0
         store.setCursor(0)
-        statusMessage = "Đã đặt lại về mã đầu tiên"
+        statusMessage = "Đã đặt lại về lượt 0/\(queue.count)"
+        refreshUI()
+    }
+
+    @objc private func handleCycleThemeTap() {
+        let next = store.cycleThemeMode()
+        statusMessage = next.statusLabel
         refreshUI()
     }
 
@@ -262,7 +666,7 @@ final class KeyboardViewController: UIInputViewController {
         guard !queue.isEmpty else { return }
         cursorIndex = max(0, cursorIndex - 1)
         store.setCursor(cursorIndex)
-        statusMessage = ""
+        statusMessage = "Đã chuyển đến lượt \(cursorIndex)/\(queue.count)"
         refreshUI()
     }
 
@@ -271,7 +675,7 @@ final class KeyboardViewController: UIInputViewController {
         guard !queue.isEmpty else { return }
         cursorIndex = min(queue.count, cursorIndex + 1)
         store.setCursor(cursorIndex)
-        statusMessage = ""
+        statusMessage = "Đã chuyển đến lượt \(cursorIndex)/\(queue.count)"
         refreshUI()
     }
 
@@ -289,7 +693,7 @@ final class KeyboardViewController: UIInputViewController {
         stopAutoFire()
         reloadFromStore()
         guard !queue.isEmpty else {
-            statusMessage = "Chưa có mã sản phẩm — bấm ↻ Đồng bộ"
+            statusMessage = "Chưa có mã sản phẩm — bấm Đồng bộ"
             refreshUI()
             return
         }
@@ -299,13 +703,39 @@ final class KeyboardViewController: UIInputViewController {
         fireNextEntry(fromAutoLoop: false)
     }
 
-    @objc private func handleSpeedChipTap(_ sender: UIButton) {
-        store.setFireIntervalMs(sender.tag)
-        refreshSpeedButtons()
+    @objc private func handleToggleDelayPicker() {
+        if delayOverlayBackdrop.isHidden {
+            let p = AppleDeckPalette.resolve(isDark: isDarkActive())
+            refreshDelayOptionButtons(palette: p)
+            delayOverlayBackdrop.isHidden = false
+            delayOverlayBackdrop.alpha = 0
+            UIView.animate(withDuration: 0.14) {
+                self.delayOverlayBackdrop.alpha = 1
+            }
+        } else {
+            hideDelayPicker()
+        }
     }
 
-    @objc private func handleSubmitModeTap() {
-        let next = store.cycleSubmitMode()
+    @objc private func handleCloseDelayPicker() {
+        hideDelayPicker()
+    }
+
+    private func hideDelayPicker() {
+        guard !delayOverlayBackdrop.isHidden else { return }
+        delayOverlayBackdrop.isHidden = true
+    }
+
+    @objc private func handleSelectDelayOption(_ sender: UIButton) {
+        let ms = sender.tag
+        store.setFireIntervalMs(ms)
+        hideDelayPicker()
+        statusMessage = "Độ trễ nhập: \(formattedDelayLabel(ms))"
+        refreshUI()
+    }
+
+    @objc private func handleEnterToggleTap() {
+        let next = store.toggleEnterMode()
         statusMessage = next.descriptionText
         refreshUI()
     }
@@ -318,16 +748,21 @@ final class KeyboardViewController: UIInputViewController {
         } else {
             textDocumentProxy.deleteBackward()
         }
+        statusMessage = "Đã gửi phím Backspace"
+        refreshUI()
     }
 
     @objc private func handleManualEnterTap() {
-        dispatchSubmit(mode: store.getSubmitMode())
+        textDocumentProxy.insertText("\n")
+        statusMessage = "Đã gửi phím Xuống dòng"
+        refreshUI()
     }
 
+    // MARK: Auto-Fire Loop
     private func startAutoFire() {
         reloadFromStore()
         guard !queue.isEmpty else {
-            statusMessage = "Chưa có mã sản phẩm — bấm ↻ Đồng bộ"
+            statusMessage = "Chưa có mã sản phẩm — bấm Đồng bộ"
             refreshUI()
             return
         }
@@ -336,7 +771,7 @@ final class KeyboardViewController: UIInputViewController {
             store.setCursor(0)
         }
         isAutoFiring = true
-        statusMessage = "Đang tự bắn chuẩn 100% + Enter..."
+        statusMessage = "Đang tự động nhập ở lượt \(cursorIndex + 1)/\(queue.count)..."
         refreshUI()
         fireNextEntry(fromAutoLoop: true)
     }
@@ -355,7 +790,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         if cursorIndex >= queue.count {
             stopAutoFire()
-            statusMessage = "✓ Đã bắn xong toàn bộ \(queue.count)/\(queue.count) mã!"
+            statusMessage = "✓ Đã nhập xong toàn bộ \(queue.count)/\(queue.count) mã"
             refreshUI()
             return
         }
@@ -375,12 +810,14 @@ final class KeyboardViewController: UIInputViewController {
 
         if cursorIndex >= queue.count {
             stopAutoFire()
-            statusMessage = "✓ Đã bắn xong toàn bộ \(queue.count)/\(queue.count) mã!"
+            statusMessage = "✓ Đã nhập xong toàn bộ \(queue.count)/\(queue.count) mã"
             refreshUI()
             return
         }
 
-        statusMessage = "Đã bắn: \(entry.code) (\(cursorIndex)/\(queue.count))"
+        statusMessage = fromAutoLoop
+            ? "Đang tự động nhập ở lượt \(cursorIndex)/\(queue.count)..."
+            : "Đã nhập +1 mã (\(cursorIndex)/\(queue.count))"
         refreshUI()
 
         if fromAutoLoop && isAutoFiring {
@@ -408,118 +845,54 @@ final class KeyboardViewController: UIInputViewController {
         let total = queue.count
         let clamped = min(max(0, cursorIndex), total)
         let isPausedMid = !isAutoFiring && clamped > 0 && clamped < total
+        let p = AppleDeckPalette.resolve(isDark: isDarkActive())
 
-        counterLabel.text = "\(clamped)/\(total)"
+        progressLabel.text = "\(clamped)/\(total)"
         if isAutoFiring {
-            statusDot.backgroundColor = hexColor("#10B981")
+            statusDot.backgroundColor = p.syncGreen
         } else if isPausedMid {
-            statusDot.backgroundColor = hexColor("#F59E0B")
+            statusDot.backgroundColor = p.pinAmber
         } else {
-            statusDot.backgroundColor = hexColor("#64748B")
+            statusDot.backgroundColor = p.onSurfaceVariant
         }
 
         if total == 0 {
-            codePreviewLabel.text = "Chưa có danh sách mã sản phẩm"
-            codePreviewLabel.textColor = hexColor("#94A3B8")
-            namePreviewLabel.text = statusMessage.isEmpty
-                ? "Mở app QRBatch đồng bộ rồi bấm ↻ Đồng bộ"
+            skuCodeLabel.text = "Chưa có danh sách mã sản phẩm"
+            skuSeqLabel.text = ""
+            statusSubLabel.text = statusMessage.isEmpty
+                ? "Mở app QRBatch đồng bộ rồi bấm Đồng bộ"
                 : statusMessage
         } else if clamped >= total {
-            codePreviewLabel.text = "✓ Hoàn tất \(total)/\(total) mã"
-            codePreviewLabel.textColor = hexColor("#6EE7B7")
-            namePreviewLabel.text = statusMessage.isEmpty
-                ? "Bấm ▶ Tự bắn để chạy lại từ đầu hoặc ↺ 0"
+            skuCodeLabel.text = "✓ Hoàn tất \(total)/\(total) mã"
+            skuSeqLabel.text = ""
+            statusSubLabel.text = statusMessage.isEmpty
+                ? "Bấm Tự bắn để chạy lại từ đầu hoặc đặt lại 0"
                 : statusMessage
         } else {
             let nextEntry = queue[clamped]
-            let seqSuffix = nextEntry.totalForProduct > 1 ? " (\(nextEntry.seq)/\(nextEntry.totalForProduct))" : ""
-            codePreviewLabel.text = "\(nextEntry.code)\(seqSuffix)"
-            codePreviewLabel.textColor = hexColor("#6EE7B7")
-            let fallbackSub = nextEntry.name.isEmpty
-                ? "Sẵn sàng bắn mã #\(clamped + 1)/\(total)"
-                : nextEntry.name
-            namePreviewLabel.text = statusMessage.isEmpty ? fallbackSub : statusMessage
+            skuCodeLabel.text = nextEntry.code
+            skuSeqLabel.text = nextEntry.totalForProduct > 1
+                ? "(\(nextEntry.seq)/\(nextEntry.totalForProduct))"
+                : ""
+            let fallbackSub = isPausedMid
+                ? "Đã tạm dừng ở lượt \(clamped)/\(total)"
+                : (nextEntry.name.isEmpty ? "Sẵn sàng nhập mã #\(clamped + 1)/\(total)" : nextEntry.name)
+            statusSubLabel.text = statusMessage.isEmpty ? fallbackSub : statusMessage
         }
 
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
         if isAutoFiring {
-            playPauseButton.setTitle("❚❚ Dừng", for: .normal)
-            playPauseButton.backgroundColor = hexColor("#D97706")
+            playPauseButton.setImage(UIImage(systemName: "pause.fill", withConfiguration: symbolConfig), for: .normal)
+            playPauseButton.setTitle("Tạm dừng", for: .normal)
         } else if isPausedMid {
-            playPauseButton.setTitle("▶ Tiếp", for: .normal)
-            playPauseButton.backgroundColor = hexColor("#2563EB")
+            playPauseButton.setImage(UIImage(systemName: "play.fill", withConfiguration: symbolConfig), for: .normal)
+            playPauseButton.setTitle("Tiếp", for: .normal)
         } else {
-            playPauseButton.setTitle("▶ Tự bắn", for: .normal)
-            playPauseButton.backgroundColor = hexColor("#2563EB")
+            playPauseButton.setImage(UIImage(systemName: "play.fill", withConfiguration: symbolConfig), for: .normal)
+            playPauseButton.setTitle("Tự bắn", for: .normal)
         }
 
-        submitModeButton.setTitle(store.getSubmitMode().shortLabel, for: .normal)
-        refreshSpeedButtons()
-    }
-
-    private func refreshSpeedButtons() {
-        let activeMs = store.getFireIntervalMs()
-        for (ms, btn) in speedButtons {
-            let selected = (ms == activeMs)
-            btn.backgroundColor = hexColor(selected ? "#2563EB" : "#1E293B")
-            btn.layer.borderColor = hexColor(selected ? "#60A5FA" : "#334155").cgColor
-            btn.setTitleColor(hexColor(selected ? "#FFFFFF" : "#CBD5E1"), for: .normal)
-        }
-    }
-
-    private func makeSmallChip(title: String, bg: String, fg: String, action: Selector) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
-        btn.setTitleColor(hexColor(fg), for: .normal)
-        btn.backgroundColor = hexColor(bg)
-        btn.layer.cornerRadius = 8
-        btn.layer.borderWidth = 1
-        btn.layer.borderColor = hexColor("#334155").cgColor
-        btn.contentEdgeInsets = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
-        btn.addTarget(self, action: action, for: .touchUpInside)
-        return btn
-    }
-
-    private func makeActionButton(title: String, bg: String, fg: String, border: String?, action: Selector) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
-        btn.setTitleColor(hexColor(fg), for: .normal)
-        btn.backgroundColor = hexColor(bg)
-        btn.layer.cornerRadius = 11
-        if let border = border {
-            btn.layer.borderWidth = 1
-            btn.layer.borderColor = hexColor(border).cgColor
-        }
-        btn.heightAnchor.constraint(equalToConstant: 46).isActive = true
-        btn.addTarget(self, action: action, for: .touchUpInside)
-        return btn
-    }
-
-    private func makeIconButton(title: String, bg: String, fg: String, border: String?, action: Selector) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .bold)
-        btn.setTitleColor(hexColor(fg), for: .normal)
-        btn.backgroundColor = hexColor(bg)
-        btn.layer.cornerRadius = 8
-        if let border = border {
-            btn.layer.borderWidth = 1
-            btn.layer.borderColor = hexColor(border).cgColor
-        }
-        btn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: 34).isActive = true
-        btn.addTarget(self, action: action, for: .touchUpInside)
-        return btn
-    }
-
-    private func hexColor(_ hex: String) -> UIColor {
-        let clean = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-        var rgb: UInt64 = 0
-        Scanner(string: clean).scanHexInt64(&rgb)
-        let r = CGFloat((rgb & 0xFF0000) >> 16) / 255.0
-        let g = CGFloat((rgb & 0x00FF00) >> 8) / 255.0
-        let b = CGFloat(rgb & 0x0000FF) / 255.0
-        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+        delayValueLabel.text = formattedDelayLabel(store.getFireIntervalMs())
+        applyTheme()
     }
 }

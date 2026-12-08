@@ -21,25 +21,59 @@ enum BarcodeSubmitMode: String, CaseIterable {
 
     var shortLabel: String {
         switch self {
-        case .enter: return "↵ Enter"
-        case .tab: return "⇥ Tab"
-        case .none: return "Chỉ mã"
+        case .enter: return "Enter"
+        case .tab: return "Tab"
+        case .none: return "Enter"
         }
+    }
+
+    var isActive: Bool {
+        return self != .none
     }
 
     var descriptionText: String {
         switch self {
-        case .enter: return "Chế độ gửi: Dán mã + Enter (\n)"
-        case .tab: return "Chế độ gửi: Dán mã + Tab (\t)"
-        case .none: return "Chế độ gửi: Chỉ dán mã"
+        case .enter: return "Chế độ gửi: Tự động kèm Enter (\n)"
+        case .tab: return "Chế độ gửi: Tự động kèm Tab (\t)"
+        case .none: return "Chế độ gửi: Chỉ dán mã (tắt Enter)"
+        }
+    }
+}
+
+enum KeyboardThemeMode: String, CaseIterable {
+    case system = "system"
+    case light = "light"
+    case dark = "dark"
+
+    var label: String {
+        switch self {
+        case .system: return "Hệ thống"
+        case .light: return "Sáng"
+        case .dark: return "Tối"
         }
     }
 
-    func next() -> BarcodeSubmitMode {
+    var symbolName: String {
         switch self {
-        case .enter: return .tab
-        case .tab: return .none
-        case .none: return .enter
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+
+    var statusLabel: String {
+        switch self {
+        case .system: return "Giao diện: Tự động theo hệ thống"
+        case .light: return "Giao diện: Chế độ Sáng"
+        case .dark: return "Giao diện: Chế độ Tối"
+        }
+    }
+
+    func next() -> KeyboardThemeMode {
+        switch self {
+        case .system: return .light
+        case .light: return .dark
+        case .dark: return .system
         }
     }
 }
@@ -61,6 +95,7 @@ final class BarcodeSharedStore {
     private let keyCursor = "qrbatch_cursor_index"
     private let keyIntervalMs = "qrbatch_fire_interval_ms"
     private let keySubmitMode = "qrbatch_submit_mode"
+    private let keyThemeMode = "qrbatch_theme_mode"
     private let keyLastSyncTime = "qrbatch_last_sync_time"
 
     private var stores: [UserDefaults] {
@@ -272,7 +307,7 @@ final class BarcodeSharedStore {
                 return min(10000, v)
             }
         }
-        return 500
+        return 1000
     }
 
     func setFireIntervalMs(_ ms: Int) {
@@ -291,9 +326,26 @@ final class BarcodeSharedStore {
         writeToAll { $0.set(mode.rawValue, forKey: keySubmitMode) }
     }
 
-    func cycleSubmitMode() -> BarcodeSubmitMode {
-        let next = getSubmitMode().next()
+    func toggleEnterMode() -> BarcodeSubmitMode {
+        let next: BarcodeSubmitMode = (getSubmitMode() == .none) ? .enter : .none
         setSubmitMode(next)
+        return next
+    }
+
+    func getThemeMode() -> KeyboardThemeMode {
+        if let raw = readString(keyThemeMode), let mode = KeyboardThemeMode(rawValue: raw) {
+            return mode
+        }
+        return .system
+    }
+
+    func setThemeMode(_ mode: KeyboardThemeMode) {
+        writeToAll { $0.set(mode.rawValue, forKey: keyThemeMode) }
+    }
+
+    func cycleThemeMode() -> KeyboardThemeMode {
+        let next = getThemeMode().next()
+        setThemeMode(next)
         return next
     }
 }
