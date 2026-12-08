@@ -1,4 +1,4 @@
-name: Build & Publish QRBatch AutoClick APK
+name: Build & Publish QRBatch Android APK + iOS Keyboard IPA
 
 on:
   push:
@@ -63,7 +63,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "1.9.6")
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "1.9.7")
           TAG="v$VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" QRBatch-AutoClick.apk --clobber
@@ -72,5 +72,67 @@ jobs:
             gh release create "$TAG" QRBatch-AutoClick.apk \
               --latest \
               --title "QRBatch Auto Click $TAG" \
-              --notes "Bản build tự động $TAG hỗ trợ đồng bộ Firebase, chữ ký cố định và tự động cập nhật trong ứng dụng."
+              --notes "Bản build tự động $TAG hỗ trợ Android APK (đồng bộ Firebase, bàn phím bắn mã vạch) và iOS Keyboard IPA cho iPhone."
+          fi
+
+  build-ios-ipa:
+    runs-on: macos-14
+    needs: [build-apk]
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS App & Custom Keyboard Extension
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project QRBatchKeyboard.xcodeproj \
+            -scheme QRBatchKeyboard \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Package QRBatch-iOS-Keyboard.ipa
+        run: |
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/QRBatchKeyboard.app"
+          test -d "$APP_PATH"
+          ls -la "$APP_PATH/PlugIns"
+          rm -rf ipa_stage QRBatch-iOS-Keyboard.ipa
+          mkdir -p ipa_stage/Payload
+          cp -R "$APP_PATH" ipa_stage/Payload/
+          (cd ipa_stage && zip -qry ../QRBatch-iOS-Keyboard.ipa Payload)
+          ls -lh QRBatch-iOS-Keyboard.ipa
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QRBatch-iOS-Keyboard-IPA
+          path: QRBatch-iOS-Keyboard.ipa
+
+      - name: Attach iOS IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(sed -n 's/.*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION="${VERSION:-1.9.7}"
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" QRBatch-iOS-Keyboard.ipa --clobber
+          else
+            gh release create "$TAG" QRBatch-iOS-Keyboard.ipa \
+              --latest \
+              --title "QRBatch Auto Click $TAG" \
+              --notes "Bản build tự động $TAG (Android APK + iOS Keyboard IPA)."
           fi

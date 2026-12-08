@@ -1,0 +1,299 @@
+import Foundation
+
+struct ProductBarcodeItem: Codable, Equatable {
+    let code: String
+    let quantity: Int
+    let name: String
+}
+
+struct ScanStepEntry: Equatable {
+    let code: String
+    let rawCode: String
+    let name: String
+    let seq: Int
+    let totalForProduct: Int
+}
+
+enum BarcodeSubmitMode: String, CaseIterable {
+    case enter = "enter"
+    case tab = "tab"
+    case none = "none"
+
+    var shortLabel: String {
+        switch self {
+        case .enter: return "↵ Enter"
+        case .tab: return "⇥ Tab"
+        case .none: return "Chỉ mã"
+        }
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .enter: return "Chế độ gửi: Dán mã + Enter (\n)"
+        case .tab: return "Chế độ gửi: Dán mã + Tab (\t)"
+        case .none: return "Chế độ gửi: Chỉ dán mã"
+        }
+    }
+
+    func next() -> BarcodeSubmitMode {
+        switch self {
+        case .enter: return .tab
+        case .tab: return .none
+        case .none: return .enter
+        }
+    }
+}
+
+final class BarcodeSharedStore {
+    static let shared = BarcodeSharedStore()
+
+    static let appGroupId = "group.com.qrbatch.keyboard"
+    static let defaultChannelId = "qrb_umdJ5Ulx4GBdGQ4W5nB9"
+
+    private let keyChannelId = "qrbatch_channel_id"
+    private let keyItemsJson = "qrbatch_items_json"
+    private let keyRowStep = "qrbatch_row_step"
+    private let keyQtyStep = "qrbatch_qty_step"
+    private let keyRepeatByQty = "qrbatch_repeat_by_qty"
+    private let keyFormatMode = "qrbatch_format_mode"
+    private let keyDelimiter = "qrbatch_delimiter"
+    private let keySignature = "qrbatch_queue_signature"
+    private let keyCursor = "qrbatch_cursor_index"
+    private let keyIntervalMs = "qrbatch_fire_interval_ms"
+    private let keySubmitMode = "qrbatch_submit_mode"
+    private let keyLastSyncTime = "qrbatch_last_sync_time"
+
+    private var stores: [UserDefaults] {
+        var list: [UserDefaults] = []
+        if let groupDefaults = UserDefaults(suiteName: Self.appGroupId) {
+            list.append(groupDefaults)
+        }
+        list.append(UserDefaults.standard)
+        return list
+    }
+
+    private func readString(_ key: String) -> String? {
+        for store in stores {
+            if let value = store.string(forKey: key), !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private func writeToAll(_ block: (UserDefaults) -> Void) {
+        for store in stores {
+            block(store)
+            store.synchronize()
+        }
+    }
+
+    func isValidChannelId(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 16, trimmed.count <= 64 else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    func extractChannelId(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if isValidChannelId(trimmed) {
+            return trimmed
+        }
+        if let comps = URLComponents(string: trimmed), let items = comps.queryItems {
+            for name in ["c", "channel", "channelId"] {
+                if let val = items.first(where: { $0.name == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   isValidChannelId(val) {
+                    return val
+                }
+            }
+        }
+        if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for key in ["c", "channelId", "syncChannelId"] {
+                if let val = obj[key] as? String, isValidChannelId(val) {
+                    return val.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        if let range = trimmed.range(of: "qrb_[A-Za-z0-9_-]{12,60}", options: .regularExpression) {
+            let match = String(trimmed[range])
+            if isValidChannelId(match) { return match }
+        }
+        return nil
+    }
+
+    func getChannelId() -> String {
+        if let saved = readString(keyChannelId), isValidChannelId(saved) {
+            return saved
+        }
+        if isValidChannelId(Self.defaultChannelId) {
+            return Self.defaultChannelId
+        }
+        return ""
+    }
+
+    func saveChannelId(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        writeToAll { $0.set(trimmed, forKey: keyChannelId) }
+    }
+
+    func getLastSyncLabel() -> String {
+        return readString(keyLastSyncTime) ?? "Chưa đồng bộ"
+    }
+
+    func saveSyncedItems(
+        items: [ProductBarcodeItem],
+        rowStep: Int = 1,
+        qtyStep: Int = 1,
+        repeatByQuantity: Bool = true,
+        formatMode: String = "code_only",
+        delimiter: String = "|"
+    ) {
+        let cleaned = items.compactMap { item -> ProductBarcodeItem? in
+            let code = item.code.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !code.isEmpty else { return nil }
+            return ProductBarcodeItem(
+                code: code,
+                quantity: max(1, item.quantity),
+                name: item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+        guard let encoded = try? JSONEncoder().encode(cleaned),
+              let jsonStr = String(data: encoded, encoding: .utf8) else {
+            return
+        }
+
+        let safeRow = max(1, rowStep)
+        let safeQty = max(1, qtyStep)
+        let safeFormat = formatMode.isEmpty ? "code_only" : formatMode
+        let safeDelim = delimiter.isEmpty ? "|" : delimiter
+        let newSig = "\(safeRow)|\(safeQty)|\(repeatByQuantity)|\(safeFormat)|\(safeDelim)|\(jsonStr)"
+        let prevSig = readString(keySignature) ?? ""
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        let timeLabel = formatter.string(from: Date())
+
+        writeToAll { store in
+            store.set(jsonStr, forKey: keyItemsJson)
+            store.set(safeRow, forKey: keyRowStep)
+            store.set(safeQty, forKey: keyQtyStep)
+            store.set(repeatByQuantity, forKey: keyRepeatByQty)
+            store.set(safeFormat, forKey: keyFormatMode)
+            store.set(safeDelim, forKey: keyDelimiter)
+            store.set(newSig, forKey: keySignature)
+            store.set(timeLabel, forKey: keyLastSyncTime)
+            if prevSig != newSig {
+                store.set(0, forKey: keyCursor)
+            }
+        }
+    }
+
+    func loadRawItems() -> [ProductBarcodeItem] {
+        guard let raw = readString(keyItemsJson),
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([ProductBarcodeItem].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    func getProductCount() -> Int {
+        return loadRawItems().count
+    }
+
+    func loadExpandedQueue() -> [ScanStepEntry] {
+        let items = loadRawItems()
+        guard !items.isEmpty else { return [] }
+
+        let primary = stores.first ?? UserDefaults.standard
+        let rowStep = max(1, primary.integer(forKey: keyRowStep) == 0 ? 1 : primary.integer(forKey: keyRowStep))
+        let qtyStep = max(1, primary.integer(forKey: keyQtyStep) == 0 ? 1 : primary.integer(forKey: keyQtyStep))
+        let repeatByQty = primary.object(forKey: keyRepeatByQty) as? Bool ?? true
+        let formatMode = readString(keyFormatMode) ?? "code_only"
+        let delimiter = readString(keyDelimiter) ?? "|"
+
+        var out: [ScanStepEntry] = []
+        var idx = 0
+        while idx < items.count {
+            let item = items[idx]
+            let ticks: Int
+            if repeatByQty {
+                ticks = max(1, Int(ceil(Double(item.quantity) / Double(qtyStep))))
+            } else {
+                ticks = 1
+            }
+            for t in 0..<ticks {
+                let seq = t + 1
+                let formatted: String
+                switch formatMode {
+                case "code_qty":
+                    formatted = "\(item.code)\(delimiter)\(item.quantity)"
+                case "code_seq":
+                    formatted = "\(item.code)\(delimiter)\(seq)/\(ticks)"
+                default:
+                    formatted = item.code
+                }
+                out.append(
+                    ScanStepEntry(
+                        code: formatted,
+                        rawCode: item.code,
+                        name: item.name,
+                        seq: seq,
+                        totalForProduct: ticks
+                    )
+                )
+            }
+            idx += rowStep
+        }
+        return out
+    }
+
+    func getCursor() -> Int {
+        for store in stores {
+            if store.object(forKey: keyCursor) != nil {
+                return max(0, store.integer(forKey: keyCursor))
+            }
+        }
+        return 0
+    }
+
+    func setCursor(_ index: Int) {
+        let safe = max(0, index)
+        writeToAll { $0.set(safe, forKey: keyCursor) }
+    }
+
+    func getFireIntervalMs() -> Int {
+        for store in stores {
+            let v = store.integer(forKey: keyIntervalMs)
+            if v >= 150 {
+                return min(10000, v)
+            }
+        }
+        return 500
+    }
+
+    func setFireIntervalMs(_ ms: Int) {
+        let safe = max(150, min(10000, ms))
+        writeToAll { $0.set(safe, forKey: keyIntervalMs) }
+    }
+
+    func getSubmitMode() -> BarcodeSubmitMode {
+        if let raw = readString(keySubmitMode), let mode = BarcodeSubmitMode(rawValue: raw) {
+            return mode
+        }
+        return .enter
+    }
+
+    func setSubmitMode(_ mode: BarcodeSubmitMode) {
+        writeToAll { $0.set(mode.rawValue, forKey: keySubmitMode) }
+    }
+
+    func cycleSubmitMode() -> BarcodeSubmitMode {
+        let next = getSubmitMode().next()
+        setSubmitMode(next)
+        return next
+    }
+}
