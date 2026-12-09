@@ -715,6 +715,7 @@ struct DashboardTabView: View {
     @State private var copiedNotice: Bool = false
     @State private var testInput: String = ""
     @State private var testLogs: [String] = []
+    @FocusState private var isTestInputFocused: Bool
 
     var body: some View {
         NavigationView {
@@ -972,6 +973,7 @@ struct DashboardTabView: View {
                         TextField("Chạm vào đây, chuyển sang bàn phím QRBatch và bấm Tự bắn...", text: $testInput)
                             .font(.system(.footnote, design: .monospaced))
                             .submitLabel(.done)
+                            .focused($isTestInputFocused)
                             .padding(10)
                             .background(Color(UIColor.systemBackground))
                             .cornerRadius(10)
@@ -982,6 +984,9 @@ struct DashboardTabView: View {
                                     if testLogs.count > 20 { testLogs.removeLast() }
                                 }
                                 testInput = ""
+                                DispatchQueue.main.async {
+                                    isTestInputFocused = true
+                                }
                             }
 
                         if !testLogs.isEmpty {

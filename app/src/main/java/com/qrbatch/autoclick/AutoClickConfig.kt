@@ -12,7 +12,7 @@ data class TapPoint(
 
 data class AutoClickConfig(
     var intervalMs: Long = 2000L,
-    var totalCycles: Int = 32,
+    var totalCycles: Int = 11,
     var startDelayMs: Long = 3000L,
     var offsetAfterQrMs: Long = 250L,
     var randomJitterPx: Int = 3,

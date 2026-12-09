@@ -92,7 +92,7 @@ final class BarcodeSharedStore {
     static let defaultChannelId = "qrb_umdJ5Ulx4GBdGQ4W5nB9"
     static let defaultGithubRepo = "tonynguyenit2k/autoclick"
     static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
-    static let currentVersionName = "1.10.3"
+    static let currentVersionName = "1.10.4"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"
@@ -508,5 +508,23 @@ final class BarcodeSharedStore {
         let next = getThemeMode().next()
         setThemeMode(next)
         return next
+    }
+
+    private let keyAutoFireResumeUntil = "qrbatch_autofire_resume_until"
+
+    func setAutoFireResumeActive(_ active: Bool, windowSec: TimeInterval = 20.0) {
+        let value = active ? (Date().timeIntervalSince1970 + windowSec) : 0
+        writeToAll { $0.set(value, forKey: keyAutoFireResumeUntil) }
+    }
+
+    func shouldAutoResumeAutoFire() -> Bool {
+        let now = Date().timeIntervalSince1970
+        for store in stores {
+            let until = store.double(forKey: keyAutoFireResumeUntil)
+            if until > now {
+                return true
+            }
+        }
+        return false
     }
 }

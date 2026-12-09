@@ -65,6 +65,9 @@ class BarcodeImeService : InputMethodService() {
     private var queue: List<ScanStepEntry> = emptyList()
     private var cursorIndex: Int = 0
     private var isAutoFiring: Boolean = false
+    private var resumePendingAfterRefocus: Boolean = false
+    private var resumePendingSinceMs: Long = 0L
+    private var waitingFocusRetries: Int = 0
     private var isSyncing: Boolean = false
     private var statusMessage: String = ""
 
@@ -740,20 +743,46 @@ class BarcodeImeService : InputMethodService() {
         super.onStartInputView(info, restarting)
         hideDelayOverlay()
         reloadQueueFromStore()
-        refreshUi()
+        val now = SystemClock.uptimeMillis()
+        if (isAutoFiring && cursorIndex < queue.size) {
+            waitingFocusRetries = 0
+            refreshUi()
+        } else if (
+            resumePendingAfterRefocus &&
+            (now - resumePendingSinceMs) <= 20_000L &&
+            queue.isNotEmpty() &&
+            cursorIndex < queue.size
+        ) {
+            resumePendingAfterRefocus = false
+            waitingFocusRetries = 0
+            isAutoFiring = true
+            statusMessage = "Đang tự động nhập tiếp lượt ${cursorIndex + 1}/${queue.size}..."
+            refreshUi()
+            val delayMs = BarcodeQueueStore.getFireIntervalMs(this).coerceAtLeast(250L)
+            handler.removeCallbacks(autoFireRunnable)
+            handler.postDelayed(autoFireRunnable, delayMs)
+        } else {
+            refreshUi()
+        }
         if (queue.isEmpty() && !isSyncing && FirebaseSyncClient.getChannelId(this).isNotBlank()) {
             triggerKeyboardSync(silent = true)
         }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        stopAutoFire()
+        if (isAutoFiring && cursorIndex < queue.size) {
+            resumePendingAfterRefocus = true
+            resumePendingSinceMs = SystemClock.uptimeMillis()
+            stopAutoFire(clearResume = false)
+        } else {
+            stopAutoFire(clearResume = true)
+        }
         hideDelayOverlay()
         super.onFinishInputView(finishingInput)
     }
 
     override fun onDestroy() {
-        stopAutoFire()
+        stopAutoFire(clearResume = true)
         super.onDestroy()
     }
 
@@ -864,6 +893,8 @@ class BarcodeImeService : InputMethodService() {
             cursorIndex = 0
             BarcodeQueueStore.setCursor(this, 0)
         }
+        resumePendingAfterRefocus = false
+        waitingFocusRetries = 0
         isAutoFiring = true
         statusMessage = "Đang tự động nhập ở lượt ${(cursorIndex + 1).coerceAtMost(queue.size)}/${queue.size}..."
         refreshUi()
@@ -871,31 +902,46 @@ class BarcodeImeService : InputMethodService() {
         handler.post(autoFireRunnable)
     }
 
-    private fun stopAutoFire() {
+    private fun stopAutoFire(clearResume: Boolean = true) {
         isAutoFiring = false
+        waitingFocusRetries = 0
         handler.removeCallbacks(autoFireRunnable)
+        if (clearResume) {
+            resumePendingAfterRefocus = false
+        }
     }
 
     private fun fireNextEntry(fromAutoLoop: Boolean) {
         if (queue.isEmpty()) {
-            stopAutoFire()
+            stopAutoFire(clearResume = true)
             refreshUi()
             return
         }
         if (cursorIndex >= queue.size) {
-            stopAutoFire()
+            stopAutoFire(clearResume = true)
             statusMessage = "✓ Đã nhập xong toàn bộ ${queue.size}/${queue.size} mã"
             refreshUi()
             return
         }
         val ic = currentInputConnection
         if (ic == null) {
-            stopAutoFire()
-            statusMessage = "Đã tạm dừng ở lượt $cursorIndex/${queue.size} (ô nhập mất focus)"
+            if (fromAutoLoop && isAutoFiring && waitingFocusRetries < 15) {
+                waitingFocusRetries += 1
+                statusMessage = "Đang chờ ô nhập sẵn sàng ($cursorIndex/${queue.size})..."
+                refreshUi()
+                handler.removeCallbacks(autoFireRunnable)
+                handler.postDelayed(autoFireRunnable, 200L)
+                return
+            }
+            resumePendingAfterRefocus = true
+            resumePendingSinceMs = SystemClock.uptimeMillis()
+            stopAutoFire(clearResume = false)
+            statusMessage = "Chờ chạm lại ô nhập để kiểm tiếp ($cursorIndex/${queue.size})"
             refreshUi()
             return
         }
 
+        waitingFocusRetries = 0
         val entry = queue[cursorIndex]
         ic.beginBatchEdit()
         ic.commitText(entry.code, 1)
@@ -903,18 +949,19 @@ class BarcodeImeService : InputMethodService() {
 
         val mode = BarcodeQueueStore.getSubmitMode(this)
         val editorInfo = currentInputEditorInfo
+        val submitDelayMs = if (mode != BarcodeQueueStore.SUBMIT_NONE) 35L else 0L
         if (mode != BarcodeQueueStore.SUBMIT_NONE) {
             handler.postDelayed({
                 val activeIc = currentInputConnection ?: return@postDelayed
                 dispatchSubmit(activeIc, editorInfo, mode)
-            }, 35L)
+            }, submitDelayMs)
         }
 
         cursorIndex += 1
         BarcodeQueueStore.setCursor(this, cursorIndex)
 
         if (cursorIndex >= queue.size) {
-            stopAutoFire()
+            stopAutoFire(clearResume = true)
             statusMessage = "✓ Đã nhập xong toàn bộ ${queue.size}/${queue.size} mã!"
             refreshUi()
             return
@@ -930,7 +977,7 @@ class BarcodeImeService : InputMethodService() {
         if (fromAutoLoop && isAutoFiring) {
             val delayMs = BarcodeQueueStore.getFireIntervalMs(this)
             handler.removeCallbacks(autoFireRunnable)
-            handler.postDelayed(autoFireRunnable, delayMs)
+            handler.postDelayed(autoFireRunnable, submitDelayMs + delayMs)
         }
     }
 

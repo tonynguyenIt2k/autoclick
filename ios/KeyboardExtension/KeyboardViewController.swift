@@ -88,7 +88,7 @@ final class KeyboardViewController: UIInputViewController {
     private var isAutoFiring: Bool = false
     private var isSyncing: Bool = false
     private var statusMessage: String = ""
-    private var autoFireTimer: Timer?
+    private var autoFireWorkItem: DispatchWorkItem?
     private var heightConstraint: NSLayoutConstraint?
 
     // Row 1
@@ -139,14 +139,26 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         globeButton.isHidden = !needsInputModeSwitchKey
         reloadFromStore()
-        refreshUI()
+        if !isAutoFiring && store.shouldAutoResumeAutoFire() && !queue.isEmpty && cursorIndex < queue.count {
+            isAutoFiring = true
+            statusMessage = "Đang tự động nhập tiếp lượt \(cursorIndex + 1)/\(queue.count)..."
+            refreshUI()
+            scheduleNextAutoFire(delaySec: max(0.25, Double(store.getFireIntervalMs()) / 1000.0))
+        } else {
+            refreshUI()
+        }
         if queue.isEmpty && !isSyncing && hasFullAccess && !store.getChannelId().isEmpty {
             triggerKeyboardSync(silent: true)
         }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
-        stopAutoFire()
+        if isAutoFiring && cursorIndex < queue.count {
+            store.setAutoFireResumeActive(true, windowSec: 20.0)
+            stopAutoFire(clearResume: false)
+        } else {
+            stopAutoFire(clearResume: true)
+        }
         hideDelayPicker()
         super.viewWillDisappear(animated)
     }
@@ -774,25 +786,39 @@ final class KeyboardViewController: UIInputViewController {
             store.setCursor(0)
         }
         isAutoFiring = true
+        store.setAutoFireResumeActive(true, windowSec: 20.0)
         statusMessage = "Đang tự động nhập ở lượt \(cursorIndex + 1)/\(queue.count)..."
         refreshUI()
         fireNextEntry(fromAutoLoop: true)
     }
 
-    private func stopAutoFire() {
+    private func stopAutoFire(clearResume: Bool = true) {
         isAutoFiring = false
-        autoFireTimer?.invalidate()
-        autoFireTimer = nil
+        autoFireWorkItem?.cancel()
+        autoFireWorkItem = nil
+        if clearResume {
+            store.setAutoFireResumeActive(false)
+        }
+    }
+
+    private func scheduleNextAutoFire(delaySec: TimeInterval) {
+        autoFireWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isAutoFiring else { return }
+            self.fireNextEntry(fromAutoLoop: true)
+        }
+        autoFireWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: work)
     }
 
     private func fireNextEntry(fromAutoLoop: Bool) {
         guard !queue.isEmpty else {
-            stopAutoFire()
+            stopAutoFire(clearResume: true)
             refreshUI()
             return
         }
         if cursorIndex >= queue.count {
-            stopAutoFire()
+            stopAutoFire(clearResume: true)
             statusMessage = "✓ Đã nhập xong toàn bộ \(queue.count)/\(queue.count) mã"
             refreshUI()
             return
@@ -801,18 +827,21 @@ final class KeyboardViewController: UIInputViewController {
         let entry = queue[cursorIndex]
         textDocumentProxy.insertText(entry.code)
 
+        cursorIndex += 1
+        store.setCursor(cursorIndex)
+
         let mode = store.getSubmitMode()
+        let isFinished = cursorIndex >= queue.count
+        let submitDelay: TimeInterval = (mode != .none) ? 0.04 : 0.0
+
         if mode != .none {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + submitDelay) { [weak self] in
                 self?.dispatchSubmit(mode: mode)
             }
         }
 
-        cursorIndex += 1
-        store.setCursor(cursorIndex)
-
-        if cursorIndex >= queue.count {
-            stopAutoFire()
+        if isFinished {
+            stopAutoFire(clearResume: true)
             statusMessage = "✓ Đã nhập xong toàn bộ \(queue.count)/\(queue.count) mã"
             refreshUI()
             return
@@ -824,12 +853,9 @@ final class KeyboardViewController: UIInputViewController {
         refreshUI()
 
         if fromAutoLoop && isAutoFiring {
+            store.setAutoFireResumeActive(true, windowSec: 20.0)
             let intervalSec = Double(store.getFireIntervalMs()) / 1000.0
-            autoFireTimer?.invalidate()
-            autoFireTimer = Timer.scheduledTimer(withTimeInterval: intervalSec, repeats: false) { [weak self] _ in
-                guard let self = self, self.isAutoFiring else { return }
-                self.fireNextEntry(fromAutoLoop: true)
-            }
+            scheduleNextAutoFire(delaySec: submitDelay + intervalSec)
         }
     }
 
