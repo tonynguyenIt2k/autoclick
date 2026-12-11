@@ -136,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var mainWorkspaceFrame: FrameLayout
     private lateinit var dashboardTabContainer: LinearLayout
+    private lateinit var sessionsTabContainer: LinearLayout
     private lateinit var qrAccountTabContainer: LinearLayout
 
     // Dashboard Views
@@ -180,9 +181,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dockTabDashboard: LinearLayout
     private lateinit var dockTabDashboardIcon: ImageView
     private lateinit var dockTabDashboardText: TextView
+    private lateinit var dockTabSessions: LinearLayout
+    private lateinit var dockTabSessionsIcon: ImageView
+    private lateinit var dockTabSessionsText: TextView
     private lateinit var dockTabQr: LinearLayout
     private lateinit var dockTabQrIcon: ImageView
     private lateinit var dockTabQrText: TextView
+
+    // Tab 1 (Check Sessions) Views
+    private lateinit var sessionsSummaryBadge: TextView
+    private lateinit var sessionsListContainer: LinearLayout
+    private lateinit var sessionsFilterAllBtn: TextView
+    private lateinit var sessionsFilterActiveBtn: TextView
+    private lateinit var sessionsFilterEndedBtn: TextView
+    private var sessionsFilterMode: String = "all"
+    private var cachedCheckSessions: List<FirebaseSyncClient.CheckSessionItem> = emptyList()
+    private var isLoadingSessions: Boolean = false
 
     // Tab 2 (QR & Account) Views
     private lateinit var profileAvatarInitial: TextView
@@ -312,12 +326,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Build Tab 0 (Dashboard) & Tab 1 (QR & Account)
+        // Build Tab 0 (Dashboard), Tab 1 (Check Sessions) & Tab 2 (QR & Account)
         dashboardTabContainer = buildDashboardTab()
+        sessionsTabContainer = buildSessionsTab()
+        sessionsTabContainer.visibility = View.GONE
         qrAccountTabContainer = buildQrAccountTab()
         qrAccountTabContainer.visibility = View.GONE
 
         mainWorkspaceFrame.addView(dashboardTabContainer)
+        mainWorkspaceFrame.addView(sessionsTabContainer)
         mainWorkspaceFrame.addView(qrAccountTabContainer)
 
         // Floating Primary Action Button (above Liquid Glass Dock on Tab 0)
@@ -450,7 +467,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8f)
             }
-            setOnClickListener { switchMainTab(1) }
+            setOnClickListener { switchMainTab(2) }
         }
         dashStatusDot = View(this).apply {
             background = GradientDrawable().apply {
@@ -1695,6 +1712,590 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
+    // TAB 1: CHECK SESSIONS (ĐANG KIỂM / ĐÃ KẾT THÚC / THÀNH VIÊN / TẠO PHIÊN)
+    // =========================================================================
+    private fun buildSessionsTab(): LinearLayout {
+        val tabRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor(colBg))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16f), dp(16f), dp(16f), dp(112f))
+        }
+
+        // Header Card
+        val headerCard = makeCardContainer()
+        val headerTop = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "Phiên kiểm hàng"
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colInk))
+        })
+        sessionsSummaryBadge = TextView(this).apply {
+            text = "Đang tải danh sách phiên kiểm..."
+            textSize = 12f
+            setTextColor(Color.parseColor(colInkMuted))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2f) }
+        }
+        titleCol.addView(sessionsSummaryBadge)
+        headerTop.addView(titleCol)
+
+        val refreshBtn = TextView(this).apply {
+            text = "Làm mới"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colPrimary))
+            background = makeRoundedBg(colSurfaceLow, 10f, colOutline)
+            setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { refreshCheckSessions(showLoadingState = true) }
+        }
+        headerTop.addView(refreshBtn)
+        headerCard.addView(headerTop)
+
+        // Action Buttons Row: Create Session + Scan QR Join
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12f) }
+        }
+        val createBtn = TextView(this).apply {
+            text = "+ Tạo phiên kiểm"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(colPrimaryBtn, 12f)
+            setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8f)
+            }
+            setOnClickListener { showCreateCheckSessionDialog() }
+        }
+        val scanJoinBtn = TextView(this).apply {
+            text = "Quét QR tham gia"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colInk))
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(colSurfaceLow, 12f, colOutline)
+            setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { launchQrLoginScanner("Quét mã QR để tham gia phiên kiểm") }
+        }
+        actionsRow.addView(createBtn)
+        actionsRow.addView(scanJoinBtn)
+        headerCard.addView(actionsRow)
+
+        content.addView(headerCard)
+
+        // Filter Pills Row (Tất cả / Đang kiểm / Đã kết thúc)
+        val filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12f) }
+        }
+        sessionsFilterAllBtn = buildSessionFilterChip("Tất cả", "all")
+        sessionsFilterActiveBtn = buildSessionFilterChip("Đang kiểm", "active")
+        sessionsFilterEndedBtn = buildSessionFilterChip("Đã kết thúc", "completed")
+        filterRow.addView(sessionsFilterAllBtn)
+        filterRow.addView(sessionsFilterActiveBtn)
+        filterRow.addView(sessionsFilterEndedBtn)
+        content.addView(filterRow)
+
+        sessionsListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        content.addView(sessionsListContainer)
+
+        updateSessionFilterButtons()
+        renderCheckSessionsList()
+
+        scroll.addView(content)
+        tabRoot.addView(scroll)
+        return tabRoot
+    }
+
+    private fun buildSessionFilterChip(label: String, mode: String): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (mode != "completed") rightMargin = dp(6f)
+            }
+            setOnClickListener {
+                sessionsFilterMode = mode
+                updateSessionFilterButtons()
+                renderCheckSessionsList()
+            }
+        }
+    }
+
+    private fun updateSessionFilterButtons() {
+        val activeCount = cachedCheckSessions.count { it.status == "active" }
+        val endedCount = cachedCheckSessions.count { it.status == "completed" }
+        sessionsFilterAllBtn.text = "Tất cả (${cachedCheckSessions.size})"
+        sessionsFilterActiveBtn.text = "Đang kiểm ($activeCount)"
+        sessionsFilterEndedBtn.text = "Kết thúc ($endedCount)"
+
+        val pairs = listOf(
+            Pair("all", sessionsFilterAllBtn),
+            Pair("active", sessionsFilterActiveBtn),
+            Pair("completed", sessionsFilterEndedBtn)
+        )
+        for ((mode, btn) in pairs) {
+            val selected = sessionsFilterMode == mode
+            if (selected) {
+                btn.background = makeRoundedBg(colPrimaryBtn, 10f)
+                btn.setTextColor(Color.WHITE)
+            } else {
+                btn.background = makeRoundedBg(colSurfaceCard, 10f, colOutline)
+                btn.setTextColor(Color.parseColor(colInkMuted))
+            }
+        }
+    }
+
+    private fun refreshCheckSessions(showLoadingState: Boolean = false) {
+        if (!QrAuthHelper.isLoggedIn(this)) {
+            cachedCheckSessions = emptyList()
+            isLoadingSessions = false
+            sessionsSummaryBadge.text = "Đăng nhập để xem và tạo phiên kiểm."
+            updateSessionFilterButtons()
+            renderCheckSessionsList()
+            return
+        }
+        if (showLoadingState) {
+            isLoadingSessions = true
+            sessionsSummaryBadge.text = "Đang tải phiên kiểm..."
+            renderCheckSessionsList()
+        }
+        FirebaseSyncClient.fetchCheckSessions(this) { list, err ->
+            isLoadingSessions = false
+            if (err != null) {
+                sessionsSummaryBadge.text = err
+            } else {
+                cachedCheckSessions = list
+                val activeCnt = list.count { it.status == "active" }
+                val endedCnt = list.count { it.status == "completed" }
+                sessionsSummaryBadge.text = "$activeCnt đang kiểm · $endedCnt đã kết thúc"
+            }
+            updateSessionFilterButtons()
+            renderCheckSessionsList()
+        }
+    }
+
+    private fun formatIsoDateShort(iso: String): String {
+        if (iso.length < 16) return ""
+        val month = iso.substring(5, 7)
+        val day = iso.substring(8, 10)
+        val hhmm = iso.substring(11, 16)
+        return "$day/$month $hhmm"
+    }
+
+    private fun renderCheckSessionsList() {
+        sessionsListContainer.removeAllViews()
+
+        if (isLoadingSessions && cachedCheckSessions.isEmpty()) {
+            val loadingCard = makeCardContainer()
+            loadingCard.addView(TextView(this).apply {
+                text = "Đang tải danh sách phiên kiểm từ đám mây..."
+                textSize = 13f
+                setTextColor(Color.parseColor(colInkMuted))
+                gravity = Gravity.CENTER
+                setPadding(dp(8f), dp(14f), dp(8f), dp(14f))
+            })
+            sessionsListContainer.addView(loadingCard)
+            return
+        }
+
+        val filtered = when (sessionsFilterMode) {
+            "active" -> cachedCheckSessions.filter { it.status == "active" }
+            "completed" -> cachedCheckSessions.filter { it.status == "completed" }
+            else -> cachedCheckSessions
+        }
+
+        if (filtered.isEmpty()) {
+            val emptyCard = makeCardContainer()
+            emptyCard.addView(TextView(this).apply {
+                text = when (sessionsFilterMode) {
+                    "active" -> "Chưa có phiên nào đang kiểm"
+                    "completed" -> "Chưa có phiên nào kết thúc"
+                    else -> "Chưa có phiên kiểm nào"
+                }
+                textSize = 14.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(colInk))
+                gravity = Gravity.CENTER
+            })
+            emptyCard.addView(TextView(this).apply {
+                text = "Nhấn '+ Tạo phiên kiểm' ở trên để đặt tên phiên, thêm mô tả và theo dõi thành viên tham gia."
+                textSize = 12.5f
+                setTextColor(Color.parseColor(colInkMuted))
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4f) }
+            })
+            sessionsListContainer.addView(emptyCard)
+            return
+        }
+
+        for (session in filtered) {
+            val isActive = session.status == "active"
+            val card = makeCardContainer().apply {
+                if (isActive) {
+                    background = makeRoundedBg(colSurfaceCard, 16f, colPrimary, 1.4f)
+                }
+            }
+
+            // Title + Status Badge Row
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            topRow.addView(TextView(this).apply {
+                text = session.name
+                textSize = 15.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(colInk))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(8f)
+                }
+            })
+            topRow.addView(TextView(this).apply {
+                text = if (isActive) "Đang kiểm" else "Đã kết thúc"
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(if (isActive) colEmeraldText else colInkMuted))
+                background = makeRoundedBg(
+                    if (isActive) colEmeraldBg else colSurfaceLow,
+                    8f,
+                    if (isActive) colEmeraldBorder else colOutline
+                )
+                setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+            })
+            card.addView(topRow)
+
+            // Optional Description
+            if (session.description.isNotBlank()) {
+                card.addView(TextView(this).apply {
+                    text = session.description
+                    textSize = 13f
+                    setTextColor(Color.parseColor(colInkMuted))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(5f) }
+                })
+            }
+
+            // Metadata line
+            val createdShort = formatIsoDateShort(session.createdAtIso)
+            val endedShort = formatIsoDateShort(session.endedAtIso)
+            val srcName = when (session.createdBySource) {
+                "android" -> "Android"
+                "ios" -> "iOS"
+                else -> "Web"
+            }
+            val metaParts = mutableListOf<String>()
+            metaParts.add("Tạo bởi: ${session.createdByLabel} ($srcName)")
+            if (createdShort.isNotEmpty()) metaParts.add(createdShort)
+            if (!isActive && endedShort.isNotEmpty()) metaParts.add("Kết thúc: $endedShort")
+            if (session.totalSteps > 0) metaParts.add("Tiến độ: ${session.completedSteps}/${session.totalSteps}")
+
+            card.addView(TextView(this).apply {
+                text = metaParts.joinToString(" · ")
+                textSize = 11.5f
+                setTextColor(Color.parseColor(colInkSubtle))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6f) }
+            })
+
+            // Members Section
+            card.addView(TextView(this).apply {
+                text = "Thành viên trong phiên (${session.members.size}):"
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(colInkMuted))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10f); bottomMargin = dp(6f) }
+            })
+
+            // Render member chips in clean rows of 2-3
+            var currentChipRow: LinearLayout? = null
+            var rowCharLen = 0
+            for (member in session.members) {
+                if (currentChipRow == null || rowCharLen + member.length > 28) {
+                    currentChipRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(5f) }
+                    }
+                    card.addView(currentChipRow)
+                    rowCharLen = 0
+                }
+                val chip = TextView(this).apply {
+                    text = "• $member"
+                    textSize = 11.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor(colInk))
+                    background = makeRoundedBg(colSurfaceLow, 8f, colOutline)
+                    setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(6f) }
+                }
+                currentChipRow.addView(chip)
+                rowCharLen += member.length + 4
+            }
+
+            // Active Session Actions: QR Invite & End Session
+            if (isActive) {
+                val btnRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8f) }
+                }
+                val qrInviteBtn = TextView(this).apply {
+                    text = "QR mời kiểm"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor(colPrimary))
+                    gravity = Gravity.CENTER
+                    background = makeRoundedBg(colSurfaceLow, 10f, colOutline)
+                    setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = dp(8f)
+                    }
+                    setOnClickListener { showSessionInviteQrDialog(session) }
+                }
+                val endBtn = TextView(this).apply {
+                    text = "Kết thúc phiên"
+                    textSize = 12.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor(colEmeraldText))
+                    gravity = Gravity.CENTER
+                    background = makeRoundedBg(colEmeraldBg, 10f, colEmeraldBorder)
+                    setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener { confirmEndCheckSession(session) }
+                }
+                btnRow.addView(qrInviteBtn)
+                btnRow.addView(endBtn)
+                card.addView(btnRow)
+            }
+
+            sessionsListContainer.addView(card)
+        }
+    }
+
+    private fun showCreateCheckSessionDialog() {
+        if (!QrAuthHelper.isLoggedIn(this)) {
+            Toast.makeText(this, "Vui lòng đăng nhập tài khoản trước khi tạo phiên kiểm.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(14f), dp(20f), dp(6f))
+        }
+        val nameLabel = TextView(this).apply {
+            text = "Tên phiên kiểm *"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colInk))
+        }
+        val nameInput = EditText(this).apply {
+            hint = "VD: Kiểm kho sáng - Kệ A"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setSingleLine(true)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4f); bottomMargin = dp(12f) }
+        }
+        val descLabel = TextView(this).apply {
+            text = "Mô tả (không bắt buộc)"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colInk))
+        }
+        val descInput = EditText(this).apply {
+            hint = "Ghi chú ca kiểm, khu vực, lô hàng..."
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            minLines = 2
+            maxLines = 4
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4f) }
+        }
+        box.addView(nameLabel)
+        box.addView(nameInput)
+        box.addView(descLabel)
+        box.addView(descInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("Tạo phiên kiểm mới")
+            .setView(box)
+            .setNegativeButton("Hủy", null)
+            .setPositiveButton("Tạo phiên") { _, _ ->
+                val cleanName = nameInput.text.toString().trim()
+                val cleanDesc = descInput.text.toString().trim()
+                if (cleanName.isEmpty()) {
+                    Toast.makeText(this, "Vui lòng nhập tên phiên kiểm.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val queueSize = BarcodeQueueStore.loadExpandedQueue(this).size
+                Toast.makeText(this, "Đang tạo phiên kiểm...", Toast.LENGTH_SHORT).show()
+                FirebaseSyncClient.createCheckSession(
+                    context = this,
+                    name = cleanName,
+                    description = cleanDesc,
+                    totalSteps = queueSize
+                ) { ok, msg ->
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    if (ok) {
+                        sessionsFilterMode = "active"
+                        refreshCheckSessions(showLoadingState = false)
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun showSessionInviteQrDialog(session: FirebaseSyncClient.CheckSessionItem) {
+        val ch = FirebaseSyncClient.getChannelId(this).trim()
+        if (!QrAuthHelper.isValidChannelId(ch)) return
+        val owner = QrAuthHelper.getAccountLabel(this).trim().ifBlank { session.createdByLabel }
+        val joinUri = Uri.Builder()
+            .scheme("qrbatch")
+            .authority("join")
+            .appendQueryParameter("c", ch)
+            .appendQueryParameter("s", session.name.take(60))
+            .appendQueryParameter("o", owner.take(60))
+            .build()
+            .toString()
+
+        val qrBmp = QrAuthHelper.generateQrBitmap(joinUri, dp(220f))
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20f), dp(16f), dp(20f), dp(10f))
+        }
+        if (qrBmp != null) {
+            val qrView = ImageView(this).apply {
+                setImageBitmap(qrBmp)
+                setBackgroundColor(Color.WHITE)
+                setPadding(dp(10f), dp(10f), dp(10f), dp(10f))
+                layoutParams = LinearLayout.LayoutParams(dp(220f), dp(220f))
+            }
+            container.addView(qrView)
+        }
+        container.addView(TextView(this).apply {
+            text = "Người khác mở app QRBatch (Android / iPhone) và quét mã QR này để vào kiểm chung phiên '${session.name}'."
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor(colInkMuted))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12f) }
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("QR mời tham gia phiên")
+            .setView(container)
+            .setPositiveButton("Đóng", null)
+            .show()
+    }
+
+    private fun confirmEndCheckSession(session: FirebaseSyncClient.CheckSessionItem) {
+        AlertDialog.Builder(this)
+            .setTitle("Kết thúc phiên kiểm?")
+            .setMessage("Chuyển phiên '${session.name}' sang trạng thái Đã kết thúc?")
+            .setNegativeButton("Hủy", null)
+            .setPositiveButton("Kết thúc") { _, _ ->
+                val queueSize = BarcodeQueueStore.loadExpandedQueue(this).size
+                val cursorNow = BarcodeQueueStore.getCursor(this)
+                val finalDone = maxOf(session.completedSteps, cursorNow)
+                val finalTotal = maxOf(session.totalSteps, queueSize)
+                FirebaseSyncClient.endCheckSession(this, session.id, finalDone, finalTotal) { ok, msg ->
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    if (ok) {
+                        refreshCheckSessions(showLoadingState = false)
+                    }
+                }
+            }
+            .show()
+    }
+
+    // =========================================================================
     // FLOATING LAUNCH CTA & LIQUID GLASS FLOATING BOTTOM NAVIGATION DOCK
     // =========================================================================
     private fun buildFloatingLaunchCta(): LinearLayout {
@@ -1739,7 +2340,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = makeLiquidGlassCapsuleBg()
-            setPadding(dp(8f), dp(7f), dp(8f), dp(7f))
+            setPadding(dp(7f), dp(7f), dp(7f), dp(7f))
             elevation = dp(16f).toFloat()
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -1752,45 +2353,71 @@ class MainActivity : AppCompatActivity() {
 
         dockTabDashboardIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_dashboard)
-            layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f)).apply {
-                rightMargin = dp(7f)
+            layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+                rightMargin = dp(5f)
             }
         }
         dockTabDashboardText = TextView(this).apply {
             text = "Điều khiển"
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
         }
         dockTabDashboard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(18f), dp(10f), dp(18f), dp(10f))
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             isClickable = true
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
-            ).apply { rightMargin = dp(4f) }
+            ).apply { rightMargin = dp(3f) }
             addView(dockTabDashboardIcon)
             addView(dockTabDashboardText)
             setOnClickListener { switchMainTab(0) }
         }
 
+        dockTabSessionsIcon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_sessions)
+            layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+                rightMargin = dp(5f)
+            }
+        }
+        dockTabSessionsText = TextView(this).apply {
+            text = "Phiên kiểm"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        dockTabSessions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            ).apply { rightMargin = dp(3f) }
+            addView(dockTabSessionsIcon)
+            addView(dockTabSessionsText)
+            setOnClickListener { switchMainTab(1) }
+        }
+
         dockTabQrIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_qr_scanner)
-            layoutParams = LinearLayout.LayoutParams(dp(20f), dp(20f)).apply {
-                rightMargin = dp(7f)
+            layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+                rightMargin = dp(5f)
             }
         }
         dockTabQrText = TextView(this).apply {
             text = "Quét QR"
-            textSize = 13f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
         }
         dockTabQr = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(18f), dp(10f), dp(18f), dp(10f))
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             isClickable = true
             isFocusable = true
             layoutParams = LinearLayout.LayoutParams(
@@ -1799,10 +2426,11 @@ class MainActivity : AppCompatActivity() {
             )
             addView(dockTabQrIcon)
             addView(dockTabQrText)
-            setOnClickListener { switchMainTab(1) }
+            setOnClickListener { switchMainTab(2) }
         }
 
         dock.addView(dockTabDashboard)
+        dock.addView(dockTabSessions)
         dock.addView(dockTabQr)
         return dock
     }
@@ -1853,33 +2481,41 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchMainTab(tabIndex: Int) {
-        activeTabIndex = if (tabIndex == 1) 1 else 0
+        activeTabIndex = tabIndex.coerceIn(0, 2)
         getSharedPreferences("qrbatch_ui_prefs", MODE_PRIVATE)
             .edit()
             .putInt("active_tab_idx", activeTabIndex)
             .apply()
 
         val isDashboard = activeTabIndex == 0
+        val isSessions = activeTabIndex == 1
+        val isQr = activeTabIndex == 2
+
         dashboardTabContainer.visibility = if (isDashboard) View.VISIBLE else View.GONE
-        qrAccountTabContainer.visibility = if (isDashboard) View.GONE else View.VISIBLE
+        sessionsTabContainer.visibility = if (isSessions) View.VISIBLE else View.GONE
+        qrAccountTabContainer.visibility = if (isQr) View.VISIBLE else View.GONE
         floatingLaunchBtn.visibility = if (isDashboard) View.VISIBLE else View.GONE
 
-        if (isDashboard) {
-            dockTabDashboard.background = makeLiquidGlassActivePill()
-            dockTabDashboardIcon.setColorFilter(Color.WHITE)
-            dockTabDashboardText.setTextColor(Color.WHITE)
+        val inactiveTint = Color.parseColor("#B8DBE1FF")
+        val tabs = listOf(
+            Triple(isDashboard, dockTabDashboard, Pair(dockTabDashboardIcon, dockTabDashboardText)),
+            Triple(isSessions, dockTabSessions, Pair(dockTabSessionsIcon, dockTabSessionsText)),
+            Triple(isQr, dockTabQr, Pair(dockTabQrIcon, dockTabQrText))
+        )
+        for ((active, container, iconText) in tabs) {
+            if (active) {
+                container.background = makeLiquidGlassActivePill()
+                iconText.first.setColorFilter(Color.WHITE)
+                iconText.second.setTextColor(Color.WHITE)
+            } else {
+                container.background = null
+                iconText.first.setColorFilter(inactiveTint)
+                iconText.second.setTextColor(inactiveTint)
+            }
+        }
 
-            dockTabQr.background = null
-            dockTabQrIcon.setColorFilter(Color.parseColor("#B8DBE1FF"))
-            dockTabQrText.setTextColor(Color.parseColor("#B8DBE1FF"))
-        } else {
-            dockTabDashboard.background = null
-            dockTabDashboardIcon.setColorFilter(Color.parseColor("#B8DBE1FF"))
-            dockTabDashboardText.setTextColor(Color.parseColor("#B8DBE1FF"))
-
-            dockTabQr.background = makeLiquidGlassActivePill()
-            dockTabQrIcon.setColorFilter(Color.WHITE)
-            dockTabQrText.setTextColor(Color.WHITE)
+        if (isSessions) {
+            refreshCheckSessions(showLoadingState = cachedCheckSessions.isEmpty())
         }
     }
 
@@ -1943,11 +2579,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleJoinCheckSession(info: QrAuthHelper.JoinedSessionData) {
+        val myMemberLabel = QrAuthHelper.getAccountLabel(this).trim().ifBlank { "Android" }
         QrAuthHelper.enterJoinedSession(this, info)
         channelInput.setText(info.channelId)
         refreshQrAccountUi()
         dismissWelcomeScreen()
         updateAccessGates()
+        FirebaseSyncClient.appendMemberToActiveSessions(this, myMemberLabel)
 
         Toast.makeText(
             this,
@@ -1968,6 +2606,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     refreshBarcodeImeUi()
                     refreshQrAccountUi()
+                    if (activeTabIndex == 1) {
+                        refreshCheckSessions(showLoadingState = false)
+                    }
                     val cursorNow = BarcodeQueueStore.getCursor(this)
                     val progressMsg = if (queueSize > 0) " · Tiến độ $cursorNow/$queueSize" else ""
                     Toast.makeText(

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import SwiftUI
 import UIKit
 
@@ -45,6 +46,11 @@ final class AppViewModel: ObservableObject {
     @Published var updateInfo: IosReleaseUpdateInfo?
     @Published var showUpdateSheet: Bool = false
     @Published var updateStatusMessage: String?
+
+    // Check Sessions tab state
+    @Published var checkSessions: [CheckSessionItem] = []
+    @Published var isLoadingSessions: Bool = false
+    @Published var sessionsErrorMessage: String? = nil
 
     // Toast / Alert feedback
     @Published var alertTitle: String = ""
@@ -149,7 +155,54 @@ final class AppViewModel: ObservableObject {
 
     func signOut() {
         store.clearAccount()
+        checkSessions = []
+        sessionsErrorMessage = nil
         refreshFromStore()
+    }
+
+    func refreshCheckSessions() {
+        guard isLoggedIn else {
+            checkSessions = []
+            isLoadingSessions = false
+            sessionsErrorMessage = nil
+            return
+        }
+        isLoadingSessions = true
+        sessionsErrorMessage = nil
+        FirebaseSyncClient.fetchCheckSessions { [weak self] items, err in
+            guard let self = self else { return }
+            self.isLoadingSessions = false
+            if let err = err {
+                self.sessionsErrorMessage = err
+            } else {
+                self.checkSessions = items
+            }
+        }
+    }
+
+    func createCheckSession(name: String, description: String, completion: @escaping (Bool, String) -> Void) {
+        let total = store.loadExpandedQueue().count
+        FirebaseSyncClient.createCheckSession(name: name, description: description, totalSteps: total) { [weak self] ok, msg in
+            if ok {
+                self?.refreshCheckSessions()
+            }
+            completion(ok, msg)
+        }
+    }
+
+    func endCheckSession(_ session: CheckSessionItem) {
+        let qCount = store.loadExpandedQueue().count
+        let cursorNow = store.getCursor()
+        let finalDone = max(session.completedSteps, cursorNow)
+        let finalTotal = max(session.totalSteps, qCount)
+        FirebaseSyncClient.endCheckSession(sessionId: session.id, completedSteps: finalDone, totalSteps: finalTotal) { [weak self] ok, msg in
+            guard let self = self else { return }
+            if ok {
+                self.refreshCheckSessions()
+            } else {
+                self.presentAlert(title: "Kết thúc phiên kiểm", message: msg)
+            }
+        }
     }
 
     func syncNow() {
@@ -183,11 +236,14 @@ final class AppViewModel: ObservableObject {
     }
 
     func joinCheckSession(_ payload: SessionJoinPayload) {
+        let myLabelRaw = store.getAccountLabel().trimmingCharacters(in: .whitespacesAndNewlines)
+        let myLabel = myLabelRaw.isEmpty ? "iPhone" : myLabelRaw
         store.enterJoinedSession(payload)
         refreshFromStore()
         showWelcome = false
         isSyncing = true
         syncStatusText = "Đang tải phiên kiểm \(payload.sessionName)..."
+        FirebaseSyncClient.appendMemberToActiveSessions(memberLabel: myLabel)
 
         FirebaseSyncClient.fetchLatest(channelId: payload.channelId) { [weak self] res in
             guard let self = self else { return }
@@ -201,6 +257,7 @@ final class AppViewModel: ObservableObject {
                     }
                     self.isSyncing = false
                     self.refreshFromStore()
+                    self.refreshCheckSessions()
                     let progressPart = qCount > 0 ? "\nTiến độ đồng bộ: \(self.currentCursorIndex)/\(qCount) lượt." : ""
                     let ownerPart = payload.ownerName.isEmpty ? "" : "\nChủ phiên: \(payload.ownerName)"
                     self.syncStatusText = "Đã tham gia phiên: \(payload.sessionName)"
@@ -221,6 +278,7 @@ final class AppViewModel: ObservableObject {
     func leaveJoinedSession() {
         let stayedLoggedIn = store.leaveJoinedSession()
         refreshFromStore()
+        refreshCheckSessions()
         if stayedLoggedIn {
             syncStatusText = "Đã quay về tài khoản cá nhân."
             syncNow()
@@ -367,23 +425,37 @@ struct RootContainerView: View {
                 TabView(selection: $selectedTab) {
                     DashboardTabView(model: model)
                         .tabItem {
-                            Label("Bảng điều khiển", systemImage: "keyboard")
+                            Label("Điều khiển", systemImage: "keyboard")
                         }
                         .tag(0)
+
+                    SessionsTabView(model: model)
+                        .tabItem {
+                            Label("Phiên kiểm", systemImage: "list.bullet.rectangle")
+                        }
+                        .tag(1)
 
                     AccountQrTabView(model: model)
                         .tabItem {
                             Label("Tài khoản & QR", systemImage: "person.crop.circle")
                         }
-                        .tag(1)
+                        .tag(2)
                 }
                 .accentColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+                .onChange(of: selectedTab) { newTab in
+                    if newTab == 1 {
+                        model.refreshCheckSessions()
+                    }
+                }
             }
         }
         .onAppear {
             model.checkForUpdates(manual: false)
             if model.isLoggedIn && model.queueCount == 0 {
                 model.syncNow()
+            }
+            if model.isLoggedIn {
+                model.refreshCheckSessions()
             }
         }
         .sheet(isPresented: $model.showUpdateSheet) {
@@ -1168,6 +1240,469 @@ struct DashboardTabView: View {
 }
 
 // MARK: - 4. Tab 2: Account, Web QR Approval, Theme & App Updates
+// MARK: - 3B. Check Sessions Tab (Đang kiểm / Đã kết thúc / Thành viên / Tạo phiên)
+struct SessionsTabView: View {
+    @ObservedObject var model: AppViewModel
+    @State private var filterMode: Int = 0
+    @State private var showCreateSheet: Bool = false
+    @State private var showScanner: Bool = false
+    @State private var qrInviteSession: CheckSessionItem? = nil
+    @State private var sessionToEnd: CheckSessionItem? = nil
+
+    private var activeCount: Int {
+        model.checkSessions.filter { $0.status == "active" }.count
+    }
+
+    private var completedCount: Int {
+        model.checkSessions.filter { $0.status == "completed" }.count
+    }
+
+    private var filteredSessions: [CheckSessionItem] {
+        switch filterMode {
+        case 1:
+            return model.checkSessions.filter { $0.status == "active" }
+        case 2:
+            return model.checkSessions.filter { $0.status == "completed" }
+        default:
+            return model.checkSessions
+        }
+    }
+
+    private func formatIsoShort(_ iso: String) -> String {
+        guard iso.count >= 16 else { return "" }
+        let start = iso.startIndex
+        let month = iso[iso.index(start, offsetBy: 5)..<iso.index(start, offsetBy: 7)]
+        let day = iso[iso.index(start, offsetBy: 8)..<iso.index(start, offsetBy: 10)]
+        let time = iso[iso.index(start, offsetBy: 11)..<iso.index(start, offsetBy: 16)]
+        return String(day) + "/" + String(month) + " " + String(time)
+    }
+
+    private func sourceName(_ src: String) -> String {
+        if src == "android" { return "Android" }
+        if src == "ios" { return "iOS" }
+        return "Web"
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Header Actions Card
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Quản lý phiên kiểm")
+                                    .font(.headline)
+                                Text("\(activeCount) đang kiểm · \(completedCount) đã kết thúc")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button {
+                                model.refreshCheckSessions()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.subheadline.bold())
+                                    .padding(8)
+                                    .background(Color(UIColor.tertiarySystemBackground))
+                                    .cornerRadius(10)
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button {
+                                showCreateSheet = true
+                            } label: {
+                                Label("Tạo phiên kiểm", systemImage: "plus.circle.fill")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                    .foregroundColor(.white)
+                                    .cornerRadius(12)
+                            }
+
+                            Button {
+                                showScanner = true
+                            } label: {
+                                Label("Quét QR vào", systemImage: "qrcode.viewfinder")
+                                    .font(.subheadline.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(Color(UIColor.tertiarySystemBackground))
+                                    .foregroundColor(.primary)
+                                    .cornerRadius(12)
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(Color(UIColor.secondarySystemBackground))
+                    .cornerRadius(14)
+
+                    // Segmented Filter
+                    Picker("Lọc phiên", selection: $filterMode) {
+                        Text("Tất cả (\(model.checkSessions.count))").tag(0)
+                        Text("Đang kiểm (\(activeCount))").tag(1)
+                        Text("Kết thúc (\(completedCount))").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+
+                    if let err = model.sessionsErrorMessage {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.1))
+                            .cornerRadius(10)
+                    }
+
+                    if model.isLoadingSessions && model.checkSessions.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView("Đang tải phiên kiểm...")
+                                .padding(.vertical, 28)
+                            Spacer()
+                        }
+                    } else if filteredSessions.isEmpty {
+                        VStack(spacing: 8) {
+                            Image(systemName: "list.bullet.rectangle")
+                                .font(.largeTitle)
+                                .foregroundColor(.secondary)
+                            Text(filterMode == 1 ? "Chưa có phiên nào đang kiểm" : (filterMode == 2 ? "Chưa có phiên nào kết thúc" : "Chưa có phiên kiểm nào"))
+                                .font(.subheadline.bold())
+                            Text("Nhấn Tạo phiên kiểm để đặt tên phiên, thêm mô tả và theo dõi thành viên tham gia.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(24)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(14)
+                    } else {
+                        ForEach(filteredSessions) { session in
+                            let isActive = session.status == "active"
+                            let createdLabel = formatIsoShort(session.createdAtIso)
+                            let endedLabel = formatIsoShort(session.endedAtIso)
+                            let platformLabel = sourceName(session.createdBySource)
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(alignment: .top, spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(session.name)
+                                            .font(.headline)
+                                            .foregroundColor(.primary)
+                                        if !session.description.isEmpty {
+                                            Text(session.description)
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(isActive ? "Đang kiểm" : "Đã kết thúc")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(isActive ? Color.green.opacity(0.16) : Color.gray.opacity(0.16))
+                                        .foregroundColor(isActive ? .green : .secondary)
+                                        .cornerRadius(8)
+                                }
+
+                                HStack(spacing: 8) {
+                                    Text("Tạo bởi: " + session.createdByLabel + " (" + platformLabel + ")")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                    if !createdLabel.isEmpty {
+                                        Text("· " + createdLabel)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                }
+
+                                if !isActive && !endedLabel.isEmpty {
+                                    Text("Kết thúc lúc: " + endedLabel)
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+
+                                if session.totalSteps > 0 {
+                                    HStack {
+                                        Text("Tiến độ kiểm")
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                        Spacer()
+                                        Text("\(session.completedSteps)/\(session.totalSteps) lượt")
+                                            .font(.caption2.bold())
+                                    }
+                                    ProgressView(
+                                        value: Double(min(session.completedSteps, session.totalSteps)),
+                                        total: Double(max(1, session.totalSteps))
+                                    )
+                                    .tint(isActive ? Color(red: 0.114, green: 0.306, blue: 0.847) : .green)
+                                }
+
+                                Divider()
+
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label("Thành viên trong phiên (\(session.members.count))", systemImage: "person.2.fill")
+                                        .font(.caption.bold())
+                                        .foregroundColor(.secondary)
+
+                                    LazyVGrid(
+                                        columns: [GridItem(.adaptive(minimum: 110), spacing: 6)],
+                                        alignment: .leading,
+                                        spacing: 6
+                                    ) {
+                                        ForEach(session.members, id: \.self) { member in
+                                            HStack(spacing: 4) {
+                                                Circle()
+                                                    .fill(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                                    .frame(width: 6, height: 6)
+                                                Text(member)
+                                                    .font(.caption2.bold())
+                                                    .lineLimit(1)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(Color(UIColor.tertiarySystemBackground))
+                                            .cornerRadius(8)
+                                        }
+                                    }
+                                }
+
+                                if isActive {
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            qrInviteSession = session
+                                        } label: {
+                                            Label("QR mời kiểm", systemImage: "qrcode")
+                                                .font(.caption.bold())
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 9)
+                                                .background(Color(UIColor.tertiarySystemBackground))
+                                                .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                                .cornerRadius(10)
+                                        }
+
+                                        Button {
+                                            sessionToEnd = session
+                                        } label: {
+                                            Label("Kết thúc phiên", systemImage: "checkmark.circle.fill")
+                                                .font(.caption.bold())
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 9)
+                                                .background(Color.green.opacity(0.16))
+                                                .foregroundColor(.green)
+                                                .cornerRadius(10)
+                                        }
+                                    }
+                                    .padding(.top, 2)
+                                }
+                            }
+                            .padding(16)
+                            .background(Color(UIColor.secondarySystemBackground))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14)
+                                    .stroke(
+                                        isActive ? Color(red: 0.114, green: 0.306, blue: 0.847).opacity(0.35) : Color.clear,
+                                        lineWidth: 1.2
+                                    )
+                            )
+                            .cornerRadius(14)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("Phiên kiểm")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                model.refreshCheckSessions()
+            }
+            .sheet(isPresented: $showCreateSheet) {
+                CreateCheckSessionSheet(model: model) {
+                    showCreateSheet = false
+                    filterMode = 1
+                }
+            }
+            .sheet(isPresented: $showScanner) {
+                QrCameraScannerSheet { scanned in
+                    showScanner = false
+                    if let err = model.handleScannedQr(scanned) {
+                        model.presentAlert(title: "Quét mã QR", message: err)
+                    }
+                }
+            }
+            .sheet(item: $qrInviteSession) { sess in
+                SessionInviteQrSheet(
+                    channelId: model.channelId,
+                    sessionName: sess.name,
+                    ownerName: model.accountLabel.isEmpty ? sess.createdByLabel : model.accountLabel
+                )
+            }
+            .alert(
+                "Kết thúc phiên kiểm?",
+                isPresented: Binding(
+                    get: { sessionToEnd != nil },
+                    set: { if !$0 { sessionToEnd = nil } }
+                )
+            ) {
+                Button("Hủy", role: .cancel) { sessionToEnd = nil }
+                Button("Kết thúc") {
+                    if let target = sessionToEnd {
+                        model.endCheckSession(target)
+                    }
+                    sessionToEnd = nil
+                }
+            } message: {
+                let targetName = sessionToEnd?.name ?? ""
+                Text("Chuyển phiên " + targetName + " sang trạng thái Đã kết thúc?")
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+struct CreateCheckSessionSheet: View {
+    @ObservedObject var model: AppViewModel
+    let onCreated: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var nameText: String = ""
+    @State private var descText: String = ""
+    @State private var isSubmitting: Bool = false
+    @State private var errorMsg: String? = nil
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Thông tin phiên kiểm")) {
+                    TextField("Tên phiên kiểm (bắt buộc)", text: $nameText)
+                    TextField("Mô tả (không bắt buộc)", text: $descText)
+                }
+
+                if let err = errorMsg {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+                }
+
+                Section {
+                    Button {
+                        let cleanName = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleanName.isEmpty else {
+                            errorMsg = "Vui lòng nhập tên phiên kiểm."
+                            return
+                        }
+                        errorMsg = nil
+                        isSubmitting = true
+                        model.createCheckSession(name: cleanName, description: descText) { ok, msg in
+                            isSubmitting = false
+                            if ok {
+                                onCreated()
+                            } else {
+                                errorMsg = msg
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isSubmitting {
+                                ProgressView()
+                            } else {
+                                Text("Bắt đầu phiên kiểm")
+                                    .fontWeight(.bold)
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(isSubmitting)
+                }
+            }
+            .navigationTitle("Tạo phiên kiểm mới")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct SessionInviteQrSheet: View {
+    let channelId: String
+    let sessionName: String
+    let ownerName: String
+    @Environment(\.dismiss) private var dismiss
+
+    private func buildJoinUri() -> String {
+        var comps = URLComponents()
+        comps.scheme = "qrbatch"
+        comps.host = "join"
+        comps.queryItems = [
+            URLQueryItem(name: "c", value: channelId),
+            URLQueryItem(name: "s", value: String(sessionName.prefix(60))),
+            URLQueryItem(name: "o", value: String(ownerName.prefix(60)))
+        ]
+        return comps.string ?? ("qrbatch://join?c=" + channelId)
+    }
+
+    private func generateQrImage(from text: String) -> UIImage? {
+        guard let data = text.data(using: .utf8),
+              let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(data, forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let ctx = CIContext()
+        guard let cgImg = ctx.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cgImg)
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                Text(sessionName)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+
+                if let qrImg = generateQrImage(from: buildJoinUri()) {
+                    Image(uiImage: qrImg)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 220, height: 220)
+                        .padding(14)
+                        .background(Color.white)
+                        .cornerRadius(16)
+                        .shadow(radius: 3)
+                }
+
+                Text("Thành viên khác mở app QRBatch (iPhone / Android), chọn Quét QR và quét mã này để vào kiểm chung.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+
+                Spacer()
+            }
+            .padding(20)
+            .navigationTitle("QR mời tham gia")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 struct AccountQrTabView: View {
     @ObservedObject var model: AppViewModel
     @State private var showScanner: Bool = false

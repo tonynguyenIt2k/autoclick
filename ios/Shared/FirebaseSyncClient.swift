@@ -15,6 +15,22 @@ struct EmailAuthResult {
     let message: String
 }
 
+struct CheckSessionItem: Identifiable, Equatable {
+    let id: String
+    let channelId: String
+    let name: String
+    let description: String
+    let status: String
+    let createdByLabel: String
+    let createdBySource: String
+    let totalSteps: Int
+    let completedSteps: Int
+    let members: [String]
+    let createdAtIso: String
+    let updatedAtIso: String
+    let endedAtIso: String
+}
+
 enum FirebaseSyncClient {
     private static let projectId = "stone-buttress-w98sv"
     private static let databaseId = "ai-studio-qrbatchtochymqrt-4579174c-266d-43cb-9fcc-008eaf0b8c19"
@@ -580,6 +596,299 @@ enum FirebaseSyncClient {
             )
             DispatchQueue.main.async { completion(progress) }
         }.resume()
+    }
+
+    private static func randomSessionSuffix(_ length: Int) -> String {
+        let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        var out = ""
+        for _ in 0..<length {
+            out.append(chars[Int.random(in: 0..<chars.count)])
+        }
+        return out
+    }
+
+    private static func readStringArray(_ fields: [String: Any], _ key: String) -> [String] {
+        guard let obj = fields[key] as? [String: Any],
+              let arrObj = obj["arrayValue"] as? [String: Any],
+              let values = arrObj["values"] as? [[String: Any]] else {
+            return []
+        }
+        return values.compactMap { item in
+            let s = (item["stringValue"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return s.isEmpty ? nil : s
+        }
+    }
+
+    private static func readTimestampIso(_ fields: [String: Any], _ key: String) -> String {
+        guard let obj = fields[key] as? [String: Any],
+              let val = obj["timestampValue"] as? String else {
+            return ""
+        }
+        return val
+    }
+
+    static func fetchCheckSessions(completion: @escaping ([CheckSessionItem], String?) -> Void) {
+        let store = BarcodeSharedStore.shared
+        let channelId = store.getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.isValidChannelId(channelId) else {
+            DispatchQueue.main.async { completion([], "Chưa có mã kênh phiên kiểm.") }
+            return
+        }
+
+        let encodedDb = databaseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? databaseId
+        let encodedCh = channelId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? channelId
+        let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+        let urlStr = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/\(encodedDb)/documents/syncChannels/\(encodedCh):runQuery?key=\(encodedKey)"
+        guard let url = URL(string: urlStr) else {
+            DispatchQueue.main.async { completion([], "URL truy vấn không hợp lệ.") }
+            return
+        }
+
+        let queryPayload: [String: Any] = [
+            "structuredQuery": [
+                "from": [["collectionId": "sessions"]],
+                "where": [
+                    "fieldFilter": [
+                        "field": ["fieldPath": "channelId"],
+                        "op": "EQUAL",
+                        "value": ["stringValue": channelId]
+                    ]
+                ],
+                "limit": 50
+            ]
+        ]
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: queryPayload)
+
+        URLSession.shared.dataTask(with: req) { data, response, err in
+            if let err = err {
+                DispatchQueue.main.async { completion([], "Lỗi mạng: " + err.localizedDescription) }
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(code),
+                  let data = data,
+                  let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                DispatchQueue.main.async { completion([], "Không thể tải danh sách phiên kiểm (HTTP \(code)).") }
+                return
+            }
+
+            var items: [CheckSessionItem] = []
+            for row in rows {
+                guard let docObj = row["document"] as? [String: Any],
+                      let fullName = docObj["name"] as? String,
+                      let fields = docObj["fields"] as? [String: Any] else { continue }
+                let docId = fullName.components(separatedBy: "/").last ?? ""
+                let sessionName = readString(fields, "name", "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if docId.isEmpty || sessionName.isEmpty { continue }
+                let creator = readString(fields, "createdByLabel", "Chủ phiên")
+                let rawMembers = readStringArray(fields, "members")
+                let statusVal = readString(fields, "status", "active") == "completed" ? "completed" : "active"
+                items.append(
+                    CheckSessionItem(
+                        id: docId,
+                        channelId: readString(fields, "channelId", channelId),
+                        name: sessionName,
+                        description: readString(fields, "description", ""),
+                        status: statusVal,
+                        createdByLabel: creator,
+                        createdBySource: readString(fields, "createdBySource", "web"),
+                        totalSteps: max(0, readInt(fields, "totalSteps", 0)),
+                        completedSteps: max(0, readInt(fields, "completedSteps", 0)),
+                        members: rawMembers.isEmpty ? [creator] : rawMembers,
+                        createdAtIso: readTimestampIso(fields, "createdAt"),
+                        updatedAtIso: readTimestampIso(fields, "updatedAt"),
+                        endedAtIso: readTimestampIso(fields, "endedAt")
+                    )
+                )
+            }
+
+            items.sort { a, b in
+                if a.status != b.status {
+                    return a.status == "active"
+                }
+                let aKey = a.updatedAtIso.isEmpty ? a.createdAtIso : a.updatedAtIso
+                let bKey = b.updatedAtIso.isEmpty ? b.createdAtIso : b.updatedAtIso
+                return aKey > bKey
+            }
+
+            DispatchQueue.main.async { completion(items, nil) }
+        }.resume()
+    }
+
+    static func createCheckSession(
+        name: String,
+        description: String,
+        totalSteps: Int,
+        completion: @escaping (Bool, String) -> Void
+    ) {
+        let store = BarcodeSharedStore.shared
+        let channelId = store.getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        let cleanDesc = String(description.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
+
+        guard store.isValidChannelId(channelId) else {
+            DispatchQueue.main.async { completion(false, "Chưa đăng nhập hoặc chưa có mã kênh đồng bộ.") }
+            return
+        }
+        guard !cleanName.isEmpty else {
+            DispatchQueue.main.async { completion(false, "Vui lòng nhập tên phiên kiểm.") }
+            return
+        }
+
+        let rawLabel = store.getAccountLabel().trimmingCharacters(in: .whitespacesAndNewlines)
+        let creator = String((rawLabel.isEmpty ? "iPhone" : rawLabel).prefix(80))
+        let safeTotal = max(0, min(100000, totalSteps))
+        let tsHex = String(Int(Date().timeIntervalSince1970), radix: 36)
+        let sessionId = "chk_" + tsHex + "_" + randomSessionSuffix(8)
+
+        let encodedDb = databaseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? databaseId
+        let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+        let urlStr = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/\(encodedDb)/documents:commit?key=\(encodedKey)"
+        guard let url = URL(string: urlStr) else {
+            DispatchQueue.main.async { completion(false, "URL không hợp lệ.") }
+            return
+        }
+
+        let docName = "projects/\(projectId)/databases/\(databaseId)/documents/syncChannels/\(channelId)/sessions/\(sessionId)"
+        let fields: [String: Any] = [
+            "channelId": ["stringValue": channelId],
+            "name": ["stringValue": cleanName],
+            "description": ["stringValue": cleanDesc],
+            "status": ["stringValue": "active"],
+            "createdByLabel": ["stringValue": creator],
+            "createdBySource": ["stringValue": "ios"],
+            "totalSteps": ["integerValue": String(safeTotal)],
+            "completedSteps": ["integerValue": "0"],
+            "members": ["arrayValue": ["values": [["stringValue": creator]]]]
+        ]
+        let writeObj: [String: Any] = [
+            "update": ["name": docName, "fields": fields],
+            "updateTransforms": [
+                ["fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"],
+                ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
+            ]
+        ]
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["writes": [writeObj]])
+
+        URLSession.shared.dataTask(with: req) { _, response, err in
+            if let err = err {
+                DispatchQueue.main.async { completion(false, "Lỗi mạng: " + err.localizedDescription) }
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(code) {
+                DispatchQueue.main.async { completion(true, "Đã tạo phiên kiểm: " + cleanName) }
+            } else {
+                DispatchQueue.main.async { completion(false, "Không thể tạo phiên kiểm (HTTP \(code)). Hãy đảm bảo tài khoản đã đồng bộ ít nhất 1 lần.") }
+            }
+        }.resume()
+    }
+
+    static func endCheckSession(
+        sessionId: String,
+        completedSteps: Int,
+        totalSteps: Int,
+        completion: @escaping (Bool, String) -> Void
+    ) {
+        let store = BarcodeSharedStore.shared
+        let channelId = store.getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.isValidChannelId(channelId), !sessionId.isEmpty else {
+            DispatchQueue.main.async { completion(false, "Thiếu thông tin phiên kiểm.") }
+            return
+        }
+
+        let safeDone = max(0, min(100000, completedSteps))
+        let safeTotal = max(0, min(100000, totalSteps))
+        let encodedDb = databaseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? databaseId
+        let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+        let urlStr = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/\(encodedDb)/documents:commit?key=\(encodedKey)"
+        guard let url = URL(string: urlStr) else {
+            DispatchQueue.main.async { completion(false, "URL không hợp lệ.") }
+            return
+        }
+
+        let docName = "projects/\(projectId)/databases/\(databaseId)/documents/syncChannels/\(channelId)/sessions/\(sessionId)"
+        let fields: [String: Any] = [
+            "status": ["stringValue": "completed"],
+            "completedSteps": ["integerValue": String(safeDone)],
+            "totalSteps": ["integerValue": String(safeTotal)]
+        ]
+        let writeObj: [String: Any] = [
+            "update": ["name": docName, "fields": fields],
+            "updateMask": ["fieldPaths": ["status", "completedSteps", "totalSteps"]],
+            "updateTransforms": [
+                ["fieldPath": "endedAt", "setToServerValue": "REQUEST_TIME"],
+                ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
+            ]
+        ]
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["writes": [writeObj]])
+
+        URLSession.shared.dataTask(with: req) { _, response, err in
+            if let err = err {
+                DispatchQueue.main.async { completion(false, "Lỗi mạng: " + err.localizedDescription) }
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(code) {
+                DispatchQueue.main.async { completion(true, "Đã kết thúc phiên kiểm.") }
+            } else {
+                DispatchQueue.main.async { completion(false, "Không thể kết thúc phiên kiểm (HTTP \(code)).") }
+            }
+        }.resume()
+    }
+
+    static func appendMemberToActiveSessions(memberLabel rawLabel: String) {
+        let store = BarcodeSharedStore.shared
+        let channelId = store.getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = String(rawLabel.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        guard store.isValidChannelId(channelId), !cleanLabel.isEmpty else { return }
+
+        fetchCheckSessions { sessions, _ in
+            let encodedDb = databaseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? databaseId
+            let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+            let urlStr = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/\(encodedDb)/documents:commit?key=\(encodedKey)"
+            guard let url = URL(string: urlStr) else { return }
+
+            for sess in sessions where sess.status == "active" {
+                let exists = sess.members.contains { $0.lowercased() == cleanLabel.lowercased() }
+                if exists || sess.members.count >= 30 { continue }
+                let updatedMembers = Array((sess.members + [cleanLabel]).prefix(30))
+                let memberVals = updatedMembers.map { ["stringValue": $0] }
+                let docName = "projects/\(projectId)/databases/\(databaseId)/documents/syncChannels/\(channelId)/sessions/\(sess.id)"
+                let writeObj: [String: Any] = [
+                    "update": [
+                        "name": docName,
+                        "fields": ["members": ["arrayValue": ["values": memberVals]]]
+                    ],
+                    "updateMask": ["fieldPaths": ["members"]],
+                    "updateTransforms": [
+                        ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
+                    ]
+                ]
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 5
+                req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+                req.httpBody = try? JSONSerialization.data(withJSONObject: ["writes": [writeObj]])
+                URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+            }
+        }
     }
 
     private static func generateRandomChannelId() -> String {

@@ -693,6 +693,430 @@ object FirebaseSyncClient {
         }
     }
 
+    data class CheckSessionItem(
+        val id: String,
+        val channelId: String,
+        val name: String,
+        val description: String,
+        val status: String,
+        val createdByLabel: String,
+        val createdBySource: String,
+        val totalSteps: Int,
+        val completedSteps: Int,
+        val members: List<String>,
+        val createdAtIso: String,
+        val updatedAtIso: String,
+        val endedAtIso: String
+    )
+
+    private fun randomSessionSuffix(len: Int): String {
+        val alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val rng = SecureRandom()
+        val sb = StringBuilder(len)
+        for (i in 0 until len) {
+            sb.append(alphabet[rng.nextInt(alphabet.length)])
+        }
+        return sb.toString()
+    }
+
+    private fun readStringList(fields: JSONObject, key: String): List<String> {
+        val out = mutableListOf<String>()
+        val arr = fields.optJSONObject(key)
+            ?.optJSONObject("arrayValue")
+            ?.optJSONArray("values") ?: return out
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i)?.optString("stringValue", "").orEmpty().trim()
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out
+    }
+
+    private fun readTimestampIso(fields: JSONObject, key: String): String {
+        return fields.optJSONObject(key)?.optString("timestampValue", "").orEmpty()
+    }
+
+    fun fetchCheckSessions(
+        context: Context,
+        onResult: (List<CheckSessionItem>, String?) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx).trim()
+        if (!QrAuthHelper.isValidChannelId(channelId)) {
+            mainHandler.post { onResult(emptyList(), "Chưa có kênh phiên kiểm.") }
+            return
+        }
+        executor.execute {
+            val (list, err) = fetchCheckSessionsBlocking(channelId)
+            mainHandler.post { onResult(list, err) }
+        }
+    }
+
+    private fun fetchCheckSessionsBlocking(channelId: String): Pair<List<CheckSessionItem>, String?> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedCh = URLEncoder.encode(channelId, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/syncChannels/$encodedCh:runQuery?key=$encodedKey"
+
+            val queryBody = JSONObject().put(
+                "structuredQuery",
+                JSONObject().apply {
+                    put("from", JSONArray().put(JSONObject().put("collectionId", "sessions")))
+                    put(
+                        "where",
+                        JSONObject().put(
+                            "fieldFilter",
+                            JSONObject().apply {
+                                put("field", JSONObject().put("fieldPath", "channelId"))
+                                put("op", "EQUAL")
+                                put("value", JSONObject().put("stringValue", channelId))
+                            }
+                        )
+                    )
+                    put("limit", 50)
+                }
+            )
+
+            val bodyBytes = queryBody.toString().toByteArray(Charsets.UTF_8)
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            val code = conn.responseCode
+            val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return Pair(emptyList(), "Lỗi tải phiên kiểm (HTTP $code).")
+            }
+
+            val rows = JSONArray(respText)
+            val parsed = mutableListOf<CheckSessionItem>()
+            for (i in 0 until rows.length()) {
+                val docObj = rows.optJSONObject(i)?.optJSONObject("document") ?: continue
+                val fullName = docObj.optString("name", "")
+                val docId = fullName.substringAfterLast("/", "")
+                val fields = docObj.optJSONObject("fields") ?: continue
+                val sessionName = readString(fields, "name", "").trim()
+                if (docId.isEmpty() || sessionName.isEmpty()) continue
+                val creator = readString(fields, "createdByLabel", "Chủ phiên").ifBlank { "Chủ phiên" }
+                val rawMembers = readStringList(fields, "members")
+                parsed.add(
+                    CheckSessionItem(
+                        id = docId,
+                        channelId = readString(fields, "channelId", channelId),
+                        name = sessionName,
+                        description = readString(fields, "description", ""),
+                        status = if (readString(fields, "status", "active") == "completed") "completed" else "active",
+                        createdByLabel = creator,
+                        createdBySource = readString(fields, "createdBySource", "web"),
+                        totalSteps = readInt(fields, "totalSteps", 0).coerceAtLeast(0),
+                        completedSteps = readInt(fields, "completedSteps", 0).coerceAtLeast(0),
+                        members = if (rawMembers.isNotEmpty()) rawMembers else listOf(creator),
+                        createdAtIso = readTimestampIso(fields, "createdAt"),
+                        updatedAtIso = readTimestampIso(fields, "updatedAt"),
+                        endedAtIso = readTimestampIso(fields, "endedAt")
+                    )
+                )
+            }
+            parsed.sortWith(
+                compareBy<CheckSessionItem> { if (it.status == "active") 0 else 1 }
+                    .thenByDescending { it.updatedAtIso.ifBlank { it.createdAtIso } }
+            )
+            Pair(parsed, null)
+        } catch (e: Exception) {
+            Pair(emptyList(), "Không thể tải danh sách phiên kiểm: ${e.message ?: "lỗi mạng"}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun createCheckSession(
+        context: Context,
+        name: String,
+        description: String,
+        totalSteps: Int,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx).trim()
+        val cleanName = name.trim().take(80)
+        val cleanDesc = description.trim().take(300)
+        if (!QrAuthHelper.isValidChannelId(channelId)) {
+            mainHandler.post { onResult(false, "Chưa đăng nhập hoặc chưa có kênh đồng bộ.") }
+            return
+        }
+        if (cleanName.isEmpty()) {
+            mainHandler.post { onResult(false, "Vui lòng nhập tên phiên kiểm.") }
+            return
+        }
+        val creator = QrAuthHelper.getAccountLabel(appCtx).trim().ifBlank { "Android" }.take(80)
+        val safeTotal = totalSteps.coerceIn(0, 100000)
+        val sessionId = "chk_${System.currentTimeMillis().toString(36)}_${randomSessionSuffix(8)}"
+
+        executor.execute {
+            val (ok, msg) = createCheckSessionBlocking(
+                channelId = channelId,
+                sessionId = sessionId,
+                name = cleanName,
+                description = cleanDesc,
+                creator = creator,
+                totalSteps = safeTotal
+            )
+            mainHandler.post { onResult(ok, msg) }
+        }
+    }
+
+    private fun createCheckSessionBlocking(
+        channelId: String,
+        sessionId: String,
+        name: String,
+        description: String,
+        creator: String,
+        totalSteps: Int
+    ): Pair<Boolean, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+
+            val memberValues = JSONArray().put(JSONObject().put("stringValue", creator))
+            val fieldsObj = JSONObject().apply {
+                put("channelId", JSONObject().put("stringValue", channelId))
+                put("name", JSONObject().put("stringValue", name))
+                put("description", JSONObject().put("stringValue", description))
+                put("status", JSONObject().put("stringValue", "active"))
+                put("createdByLabel", JSONObject().put("stringValue", creator))
+                put("createdBySource", JSONObject().put("stringValue", "android"))
+                put("totalSteps", JSONObject().put("integerValue", totalSteps.toString()))
+                put("completedSteps", JSONObject().put("integerValue", "0"))
+                put("members", JSONObject().put("arrayValue", JSONObject().put("values", memberValues)))
+            }
+
+            val updateObj = JSONObject().apply {
+                put(
+                    "name",
+                    "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$channelId/sessions/$sessionId"
+                )
+                put("fields", fieldsObj)
+            }
+
+            val transforms = JSONArray().apply {
+                put(JSONObject().put("fieldPath", "createdAt").put("setToServerValue", "REQUEST_TIME"))
+                put(JSONObject().put("fieldPath", "updatedAt").put("setToServerValue", "REQUEST_TIME"))
+            }
+
+            val writeObj = JSONObject().apply {
+                put("update", updateObj)
+                put("updateTransforms", transforms)
+            }
+
+            val bodyBytes = JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                Pair(true, "Đã tạo phiên kiểm: $name")
+            } else {
+                Pair(false, "Không thể tạo phiên kiểm (HTTP $code). Hãy chắc chắn tài khoản đã đồng bộ ít nhất 1 lần.")
+            }
+        } catch (e: Exception) {
+            Pair(false, "Lỗi tạo phiên kiểm: ${e.message ?: "lỗi mạng"}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun endCheckSession(
+        context: Context,
+        sessionId: String,
+        completedSteps: Int,
+        totalSteps: Int,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx).trim()
+        if (!QrAuthHelper.isValidChannelId(channelId) || sessionId.isBlank()) {
+            mainHandler.post { onResult(false, "Thiếu thông tin phiên kiểm.") }
+            return
+        }
+        val safeDone = completedSteps.coerceIn(0, 100000)
+        val safeTotal = totalSteps.coerceIn(0, 100000)
+        executor.execute {
+            val (ok, msg) = endCheckSessionBlocking(channelId, sessionId, safeDone, safeTotal)
+            mainHandler.post { onResult(ok, msg) }
+        }
+    }
+
+    private fun endCheckSessionBlocking(
+        channelId: String,
+        sessionId: String,
+        completedSteps: Int,
+        totalSteps: Int
+    ): Pair<Boolean, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+
+            val fieldsObj = JSONObject().apply {
+                put("status", JSONObject().put("stringValue", "completed"))
+                put("completedSteps", JSONObject().put("integerValue", completedSteps.toString()))
+                put("totalSteps", JSONObject().put("integerValue", totalSteps.toString()))
+            }
+
+            val updateObj = JSONObject().apply {
+                put(
+                    "name",
+                    "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$channelId/sessions/$sessionId"
+                )
+                put("fields", fieldsObj)
+            }
+
+            val maskPaths = JSONArray().apply {
+                put("status")
+                put("completedSteps")
+                put("totalSteps")
+            }
+
+            val transforms = JSONArray().apply {
+                put(JSONObject().put("fieldPath", "endedAt").put("setToServerValue", "REQUEST_TIME"))
+                put(JSONObject().put("fieldPath", "updatedAt").put("setToServerValue", "REQUEST_TIME"))
+            }
+
+            val writeObj = JSONObject().apply {
+                put("update", updateObj)
+                put("updateMask", JSONObject().put("fieldPaths", maskPaths))
+                put("updateTransforms", transforms)
+            }
+
+            val bodyBytes = JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            val code = conn.responseCode
+            if (code in 200..299) {
+                Pair(true, "Đã kết thúc phiên kiểm.")
+            } else {
+                Pair(false, "Không thể kết thúc phiên kiểm (HTTP $code).")
+            }
+        } catch (e: Exception) {
+            Pair(false, "Lỗi kết thúc phiên: ${e.message ?: "lỗi mạng"}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun appendMemberToActiveSessions(context: Context, rawLabel: String) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx).trim()
+        val cleanLabel = rawLabel.trim().take(80)
+        if (!QrAuthHelper.isValidChannelId(channelId) || cleanLabel.isEmpty()) return
+        executor.execute {
+            val (sessions, _) = fetchCheckSessionsBlocking(channelId)
+            val activeSessions = sessions.filter { it.status == "active" }
+            for (sess in activeSessions) {
+                val alreadyIn = sess.members.any { it.equals(cleanLabel, ignoreCase = true) }
+                if (alreadyIn || sess.members.size >= 30) continue
+                val nextMembers = (sess.members + cleanLabel).take(30)
+                updateSessionMembersBlocking(channelId, sess.id, nextMembers)
+            }
+        }
+    }
+
+    private fun updateSessionMembersBlocking(
+        channelId: String,
+        sessionId: String,
+        members: List<String>
+    ): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+
+            val memberValues = JSONArray()
+            for (m in members) {
+                val clean = m.trim().take(80)
+                if (clean.isNotEmpty()) {
+                    memberValues.put(JSONObject().put("stringValue", clean))
+                }
+            }
+            val fieldsObj = JSONObject().put(
+                "members",
+                JSONObject().put("arrayValue", JSONObject().put("values", memberValues))
+            )
+            val updateObj = JSONObject().apply {
+                put(
+                    "name",
+                    "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$channelId/sessions/$sessionId"
+                )
+                put("fields", fieldsObj)
+            }
+            val writeObj = JSONObject().apply {
+                put("update", updateObj)
+                put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("members")))
+                put(
+                    "updateTransforms",
+                    JSONArray().put(
+                        JSONObject().put("fieldPath", "updatedAt").put("setToServerValue", "REQUEST_TIME")
+                    )
+                )
+            }
+            val bodyBytes = JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 4000
+                readTimeout = 4000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            conn.responseCode in 200..299
+        } catch (_: Exception) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun authenticateWithEmailPassword(
         context: Context,
         email: String,
