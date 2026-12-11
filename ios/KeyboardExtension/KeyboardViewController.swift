@@ -146,6 +146,9 @@ final class KeyboardViewController: UIInputViewController {
             scheduleNextAutoFire(delaySec: max(0.25, Double(store.getFireIntervalMs()) / 1000.0))
         } else {
             refreshUI()
+            if !queue.isEmpty && !isSyncing && hasFullAccess && !store.getChannelId().isEmpty {
+                pullRemoteProgress(silent: true)
+            }
         }
         if queue.isEmpty && !isSyncing && hasFullAccess && !store.getChannelId().isEmpty {
             triggerKeyboardSync(silent: true)
@@ -156,6 +159,7 @@ final class KeyboardViewController: UIInputViewController {
         if isAutoFiring && cursorIndex < queue.count {
             store.setAutoFireResumeActive(true, windowSec: 20.0)
             stopAutoFire(clearResume: false)
+            pushProgressToCloud(status: "paused")
         } else {
             stopAutoFire(clearResume: true)
         }
@@ -654,6 +658,9 @@ final class KeyboardViewController: UIInputViewController {
                 ? "Đã đồng bộ \(res.queueCount) mã bắn (\(res.productCount) SP)"
                 : res.message
             self.refreshUI()
+            if res.success {
+                self.pullRemoteProgress(silent: silent)
+            }
         }
     }
 
@@ -661,6 +668,7 @@ final class KeyboardViewController: UIInputViewController {
         stopAutoFire()
         cursorIndex = 0
         store.setCursor(0)
+        pushProgressToCloud(status: "idle")
         statusMessage = "Đã đặt lại về lượt 0/\(queue.count)"
         refreshUI()
     }
@@ -681,6 +689,7 @@ final class KeyboardViewController: UIInputViewController {
         guard !queue.isEmpty else { return }
         cursorIndex = max(0, cursorIndex - 1)
         store.setCursor(cursorIndex)
+        pushProgressToCloud(status: "paused")
         statusMessage = "Đã chuyển đến lượt \(cursorIndex)/\(queue.count)"
         refreshUI()
     }
@@ -690,6 +699,7 @@ final class KeyboardViewController: UIInputViewController {
         guard !queue.isEmpty else { return }
         cursorIndex = min(queue.count, cursorIndex + 1)
         store.setCursor(cursorIndex)
+        pushProgressToCloud(status: cursorIndex >= queue.count ? "completed" : "paused")
         statusMessage = "Đã chuyển đến lượt \(cursorIndex)/\(queue.count)"
         refreshUI()
     }
@@ -697,7 +707,8 @@ final class KeyboardViewController: UIInputViewController {
     @objc private func handleToggleAutoFire() {
         if isAutoFiring {
             stopAutoFire()
-            statusMessage = "Đã tạm dừng ở lượt \(cursorIndex)/\(queue.count)"
+            pushProgressToCloud(status: "paused")
+            statusMessage = "Đã tạm dừng ở lượt \(cursorIndex)/\(queue.count) (đã đồng bộ)"
             refreshUI()
         } else {
             startAutoFire()
@@ -842,9 +853,16 @@ final class KeyboardViewController: UIInputViewController {
 
         if isFinished {
             stopAutoFire(clearResume: true)
+            pushProgressToCloud(status: "completed", lastCode: entry.code)
             statusMessage = "✓ Đã nhập xong toàn bộ \(queue.count)/\(queue.count) mã"
             refreshUI()
             return
+        }
+
+        if !fromAutoLoop {
+            pushProgressToCloud(status: "paused", lastCode: entry.code)
+        } else if cursorIndex % 5 == 0 {
+            pushProgressToCloud(status: "running", lastCode: entry.code)
         }
 
         statusMessage = fromAutoLoop
@@ -856,6 +874,49 @@ final class KeyboardViewController: UIInputViewController {
             store.setAutoFireResumeActive(true, windowSec: 20.0)
             let intervalSec = Double(store.getFireIntervalMs()) / 1000.0
             scheduleNextAutoFire(delaySec: submitDelay + intervalSec)
+        }
+    }
+
+    private func pushProgressToCloud(status: String, lastCode: String = "") {
+        guard hasFullAccess else { return }
+        let codeToSend: String
+        if !lastCode.isEmpty {
+            codeToSend = lastCode
+        } else if !queue.isEmpty && cursorIndex < queue.count {
+            codeToSend = queue[cursorIndex].code
+        } else {
+            codeToSend = ""
+        }
+        FirebaseSyncClient.pushCheckProgress(
+            cursorIndex: cursorIndex,
+            totalSteps: queue.count,
+            status: status,
+            lastCode: codeToSend
+        )
+    }
+
+    private func pullRemoteProgress(silent: Bool) {
+        guard hasFullAccess else { return }
+        FirebaseSyncClient.fetchCheckProgress { [weak self] remote in
+            guard let self = self, let remote = remote else { return }
+            guard !self.isAutoFiring, !self.queue.isEmpty else { return }
+            if remote.totalSteps > 0 && remote.totalSteps != self.queue.count && remote.cursorIndex > self.queue.count {
+                return
+            }
+            let clamped = min(max(0, remote.cursorIndex), self.queue.count)
+            if clamped != self.cursorIndex {
+                self.cursorIndex = clamped
+                self.store.setCursor(clamped)
+                if clamped >= self.queue.count {
+                    self.statusMessage = "Đã hoàn tất \(self.queue.count)/\(self.queue.count) (\(remote.updatedByLabel))"
+                } else {
+                    self.statusMessage = "Tiếp từ lượt \(clamped + 1)/\(self.queue.count) (\(remote.updatedByLabel))"
+                }
+                self.refreshUI()
+            } else if !silent && remote.status == "paused" && self.cursorIndex > 0 {
+                self.statusMessage = "Đang tạm dừng lượt \(self.cursorIndex)/\(self.queue.count) (\(remote.updatedByLabel))"
+                self.refreshUI()
+            }
         }
     }
 

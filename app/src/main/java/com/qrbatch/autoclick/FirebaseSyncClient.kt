@@ -542,6 +542,157 @@ object FirebaseSyncClient {
         }
     }
 
+    data class RemoteCheckProgress(
+        val cursorIndex: Int,
+        val totalSteps: Int,
+        val status: String,
+        val lastCode: String,
+        val updatedByLabel: String,
+        val updatedBySource: String
+    )
+
+    fun pushCheckProgress(
+        context: Context,
+        cursorIndex: Int,
+        totalSteps: Int,
+        status: String,
+        lastCode: String = ""
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx).trim()
+        if (channelId.length < 16) return
+        val label = getAccountLabel(appCtx).trim().ifBlank { "Android" }.take(80)
+        val safeStatus = when (status) {
+            "idle", "running", "paused", "completed" -> status
+            else -> "paused"
+        }
+        val safeCursor = cursorIndex.coerceIn(0, 100000)
+        val safeTotal = totalSteps.coerceIn(0, 100000)
+        val safeCode = lastCode.trim().take(200)
+        executor.execute {
+            sendCheckProgressCommit(
+                channelId = channelId,
+                cursorIndex = safeCursor,
+                totalSteps = safeTotal,
+                status = safeStatus,
+                lastCode = safeCode,
+                updatedByLabel = label
+            )
+        }
+    }
+
+    private fun sendCheckProgressCommit(
+        channelId: String,
+        cursorIndex: Int,
+        totalSteps: Int,
+        status: String,
+        lastCode: String,
+        updatedByLabel: String
+    ): Boolean {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+
+            val fieldsObj = JSONObject().apply {
+                put("cursorIndex", JSONObject().put("integerValue", cursorIndex.toString()))
+                put("totalSteps", JSONObject().put("integerValue", totalSteps.toString()))
+                put("status", JSONObject().put("stringValue", status))
+                put("lastCode", JSONObject().put("stringValue", lastCode))
+                put("updatedByLabel", JSONObject().put("stringValue", updatedByLabel))
+                put("updatedBySource", JSONObject().put("stringValue", "android"))
+            }
+
+            val updateObj = JSONObject().apply {
+                put(
+                    "name",
+                    "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$channelId/live/progress"
+                )
+                put("fields", fieldsObj)
+            }
+
+            val transformObj = JSONObject().apply {
+                put("fieldPath", "updatedAt")
+                put("setToServerValue", "REQUEST_TIME")
+            }
+
+            val writeObj = JSONObject().apply {
+                put("update", updateObj)
+                put("updateTransforms", JSONArray().put(transformObj))
+            }
+
+            val bodyBytes = JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3000
+                readTimeout = 3000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            conn.responseCode in 200..299
+        } catch (_: Exception) {
+            false
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun fetchCheckProgress(
+        context: Context,
+        onResult: (RemoteCheckProgress?) -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        val channelId = getChannelId(appCtx).trim()
+        if (channelId.length < 16) {
+            mainHandler.post { onResult(null) }
+            return
+        }
+        executor.execute {
+            val result = fetchCheckProgressBlocking(channelId)
+            mainHandler.post { onResult(result) }
+        }
+    }
+
+    private fun fetchCheckProgressBlocking(channelId: String): RemoteCheckProgress? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedCh = URLEncoder.encode(channelId, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/syncChannels/$encodedCh/live/progress?key=$encodedKey"
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3500
+                readTimeout = 3500
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val fields = JSONObject(body).optJSONObject("fields") ?: return null
+            RemoteCheckProgress(
+                cursorIndex = readInt(fields, "cursorIndex", 0).coerceAtLeast(0),
+                totalSteps = readInt(fields, "totalSteps", 0).coerceAtLeast(0),
+                status = readString(fields, "status", "paused"),
+                lastCode = readString(fields, "lastCode", ""),
+                updatedByLabel = readString(fields, "updatedByLabel", "Thiết bị khác"),
+                updatedBySource = readString(fields, "updatedBySource", "web")
+            )
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun authenticateWithEmailPassword(
         context: Context,
         email: String,

@@ -247,6 +247,7 @@ class BarcodeImeService : InputMethodService() {
             stopAutoFire()
             cursorIndex = 0
             BarcodeQueueStore.setCursor(this, 0)
+            pushProgressToCloud("idle")
             statusMessage = if (queue.isNotEmpty()) {
                 "Đã đặt lại về lượt 1/${queue.size}"
             } else {
@@ -362,6 +363,7 @@ class BarcodeImeService : InputMethodService() {
                 if (queue.isNotEmpty()) {
                     cursorIndex = (cursorIndex - 1).coerceAtLeast(0)
                     BarcodeQueueStore.setCursor(this@BarcodeImeService, cursorIndex)
+                    pushProgressToCloud("paused")
                     statusMessage = "Đã lùi về lượt ${(cursorIndex + 1).coerceAtMost(queue.size)}/${queue.size}"
                     refreshUi()
                 }
@@ -396,7 +398,8 @@ class BarcodeImeService : InputMethodService() {
             setOnClickListener {
                 if (isAutoFiring) {
                     stopAutoFire()
-                    statusMessage = "Đã tạm dừng ở lượt $cursorIndex/${queue.size}"
+                    pushProgressToCloud("paused")
+                    statusMessage = "Đã tạm dừng ở lượt $cursorIndex/${queue.size} (đã đồng bộ)"
                     refreshUi()
                 } else {
                     startAutoFire()
@@ -463,6 +466,7 @@ class BarcodeImeService : InputMethodService() {
                 if (queue.isNotEmpty()) {
                     cursorIndex = (cursorIndex + 1).coerceAtMost(queue.size)
                     BarcodeQueueStore.setCursor(this@BarcodeImeService, cursorIndex)
+                    pushProgressToCloud(if (cursorIndex >= queue.size) "completed" else "paused")
                     statusMessage = if (cursorIndex >= queue.size) {
                         "Đã đến cuối danh sách (${queue.size}/${queue.size})"
                     } else {
@@ -763,6 +767,9 @@ class BarcodeImeService : InputMethodService() {
             handler.postDelayed(autoFireRunnable, delayMs)
         } else {
             refreshUi()
+            if (queue.isNotEmpty() && !isSyncing && FirebaseSyncClient.getChannelId(this).isNotBlank()) {
+                pullRemoteProgress(silent = true)
+            }
         }
         if (queue.isEmpty() && !isSyncing && FirebaseSyncClient.getChannelId(this).isNotBlank()) {
             triggerKeyboardSync(silent = true)
@@ -774,6 +781,7 @@ class BarcodeImeService : InputMethodService() {
             resumePendingAfterRefocus = true
             resumePendingSinceMs = SystemClock.uptimeMillis()
             stopAutoFire(clearResume = false)
+            pushProgressToCloud("paused")
         } else {
             stopAutoFire(clearResume = true)
         }
@@ -962,9 +970,16 @@ class BarcodeImeService : InputMethodService() {
 
         if (cursorIndex >= queue.size) {
             stopAutoFire(clearResume = true)
+            pushProgressToCloud("completed", entry.code)
             statusMessage = "✓ Đã nhập xong toàn bộ ${queue.size}/${queue.size} mã!"
             refreshUi()
             return
+        }
+
+        if (!fromAutoLoop) {
+            pushProgressToCloud("paused", entry.code)
+        } else if (cursorIndex % 5 == 0) {
+            pushProgressToCloud("running", entry.code)
         }
 
         statusMessage = if (fromAutoLoop) {
@@ -978,6 +993,42 @@ class BarcodeImeService : InputMethodService() {
             val delayMs = BarcodeQueueStore.getFireIntervalMs(this)
             handler.removeCallbacks(autoFireRunnable)
             handler.postDelayed(autoFireRunnable, submitDelayMs + delayMs)
+        }
+    }
+
+    private fun pushProgressToCloud(status: String, lastCode: String = "") {
+        val codeToSend = lastCode.ifBlank {
+            if (queue.isNotEmpty() && cursorIndex < queue.size) queue[cursorIndex].code else ""
+        }
+        FirebaseSyncClient.pushCheckProgress(
+            context = this,
+            cursorIndex = cursorIndex,
+            totalSteps = queue.size,
+            status = status,
+            lastCode = codeToSend
+        )
+    }
+
+    private fun pullRemoteProgress(silent: Boolean) {
+        FirebaseSyncClient.fetchCheckProgress(this) { remote ->
+            if (remote == null || isAutoFiring || queue.isEmpty()) return@fetchCheckProgress
+            if (remote.totalSteps > 0 && remote.totalSteps != queue.size && remote.cursorIndex > queue.size) {
+                return@fetchCheckProgress
+            }
+            val clamped = remote.cursorIndex.coerceIn(0, queue.size)
+            if (clamped != cursorIndex) {
+                cursorIndex = clamped
+                BarcodeQueueStore.setCursor(this, cursorIndex)
+                statusMessage = if (cursorIndex >= queue.size) {
+                    "Đã hoàn tất ${queue.size}/${queue.size} (${remote.updatedByLabel})"
+                } else {
+                    "Tiếp từ lượt ${cursorIndex + 1}/${queue.size} (${remote.updatedByLabel})"
+                }
+                refreshUi()
+            } else if (!silent && remote.status == "paused" && cursorIndex > 0) {
+                statusMessage = "Đang tạm dừng lượt $cursorIndex/${queue.size} (${remote.updatedByLabel})"
+                refreshUi()
+            }
         }
     }
 
@@ -1050,6 +1101,9 @@ class BarcodeImeService : InputMethodService() {
                 res.message
             }
             refreshUi()
+            if (res.success) {
+                pullRemoteProgress(silent = silent)
+            }
             if (!silent && res.success) {
                 Toast.makeText(
                     this,

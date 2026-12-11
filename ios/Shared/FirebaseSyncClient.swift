@@ -476,6 +476,112 @@ enum FirebaseSyncClient {
         }.resume()
     }
 
+    // MARK: Cross-Device Live Check Progress (/syncChannels/{channelId}/live/progress)
+    struct RemoteCheckProgress {
+        let cursorIndex: Int
+        let totalSteps: Int
+        let status: String
+        let lastCode: String
+        let updatedByLabel: String
+        let updatedBySource: String
+    }
+
+    static func pushCheckProgress(
+        cursorIndex: Int,
+        totalSteps: Int,
+        status: String,
+        lastCode: String = ""
+    ) {
+        let store = BarcodeSharedStore.shared
+        let channelId = store.getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.isValidChannelId(channelId) else { return }
+
+        let encodedDb = databaseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? databaseId
+        let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+        let urlStr = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/\(encodedDb)/documents:commit?key=\(encodedKey)"
+        guard let url = URL(string: urlStr) else { return }
+
+        let rawLabel = store.getAccountLabel().trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeLabel = rawLabel.isEmpty ? "iPhone" : String(rawLabel.prefix(80))
+        let safeStatus: String
+        switch status {
+        case "idle", "running", "paused", "completed":
+            safeStatus = status
+        default:
+            safeStatus = "paused"
+        }
+        let safeCursor = min(max(0, cursorIndex), 100000)
+        let safeTotal = min(max(0, totalSteps), 100000)
+        let safeCode = String(lastCode.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+
+        let writeObj: [String: Any] = [
+            "update": [
+                "name": "projects/\(projectId)/databases/\(databaseId)/documents/syncChannels/\(channelId)/live/progress",
+                "fields": [
+                    "cursorIndex": ["integerValue": String(safeCursor)],
+                    "totalSteps": ["integerValue": String(safeTotal)],
+                    "status": ["stringValue": safeStatus],
+                    "lastCode": ["stringValue": safeCode],
+                    "updatedByLabel": ["stringValue": safeLabel],
+                    "updatedBySource": ["stringValue": "ios"],
+                ],
+            ],
+            "updateTransforms": [
+                ["fieldPath": "updatedAt", "setToServerValue": "REQUEST_TIME"]
+            ],
+        ]
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["writes": [writeObj]])
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    static func fetchCheckProgress(completion: @escaping (RemoteCheckProgress?) -> Void) {
+        let store = BarcodeSharedStore.shared
+        let channelId = store.getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.isValidChannelId(channelId) else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+
+        let encodedDb = databaseId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? databaseId
+        let encodedCh = channelId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? channelId
+        let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+        let urlStr = "https://firestore.googleapis.com/v1/projects/\(projectId)/databases/\(encodedDb)/documents/syncChannels/\(encodedCh)/live/progress?key=\(encodedKey)"
+        guard let url = URL(string: urlStr) else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 4
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(code),
+                  let data = data,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let fields = root["fields"] as? [String: Any] else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            let progress = RemoteCheckProgress(
+                cursorIndex: max(0, readInt(fields, "cursorIndex", 0)),
+                totalSteps: max(0, readInt(fields, "totalSteps", 0)),
+                status: readString(fields, "status", "paused"),
+                lastCode: readString(fields, "lastCode", ""),
+                updatedByLabel: readString(fields, "updatedByLabel", "Thiết bị khác"),
+                updatedBySource: readString(fields, "updatedBySource", "web")
+            )
+            DispatchQueue.main.async { completion(progress) }
+        }.resume()
+    }
+
     private static func generateRandomChannelId() -> String {
         let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
         var result = "qrb_"
