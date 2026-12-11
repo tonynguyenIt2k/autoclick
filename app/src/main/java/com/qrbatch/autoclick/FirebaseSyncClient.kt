@@ -561,7 +561,7 @@ object FirebaseSyncClient {
         val appCtx = context.applicationContext
         val channelId = getChannelId(appCtx).trim()
         if (channelId.length < 16) return
-        val label = getAccountLabel(appCtx).trim().ifBlank { "Android" }.take(80)
+        val label = QrAuthHelper.getAccountLabel(appCtx).trim().ifBlank { "Android" }.take(80)
         val safeStatus = when (status) {
             "idle", "running", "paused", "completed" -> status
             else -> "paused"
