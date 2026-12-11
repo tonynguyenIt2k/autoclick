@@ -25,7 +25,7 @@ object FirebaseSyncClient {
     private const val PROJECT_ID = "stone-buttress-w98sv"
     private const val DATABASE_ID = "ai-studio-qrbatchtochymqrt-4579174c-266d-43cb-9fcc-008eaf0b8c19"
     private const val API_KEY = "AIzaSyCRfRCOWuNHwZyMm45HzXPDIPXfjy3Xlu0"
-    const val DEFAULT_CHANNEL_ID = "qrb_umdJ5Ulx4GBdGQ4W5nB9"
+    const val DEFAULT_CHANNEL_ID = ""
 
     private val executor = Executors.newSingleThreadExecutor()
     private val liveSignalExecutor = Executors.newSingleThreadExecutor()
@@ -192,10 +192,10 @@ object FirebaseSyncClient {
             }
 
             val parsedItems = mutableListOf<ProductBarcodeItem>()
-            val itemValues = fields
+            val itemsArrayObj = fields
                 .optJSONObject("items")
                 ?.optJSONObject("arrayValue")
-                ?.optJSONArray("values")
+            val itemValues = itemsArrayObj?.optJSONArray("values")
             if (itemValues != null) {
                 for (i in 0 until itemValues.length()) {
                     val itemFields = itemValues
@@ -232,7 +232,7 @@ object FirebaseSyncClient {
             } else {
                 "|"
             }
-            if (parsedItems.isNotEmpty() || itemValues != null) {
+            if (parsedItems.isNotEmpty() || itemsArrayObj != null) {
                 BarcodeQueueStore.saveSyncedItems(
                     context = context,
                     items = parsedItems,

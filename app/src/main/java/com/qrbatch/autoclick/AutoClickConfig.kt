@@ -11,7 +11,7 @@ data class TapPoint(
 )
 
 data class AutoClickConfig(
-    var intervalMs: Long = 2000L,
+    var intervalMs: Long = 300L,
     var totalCycles: Int = 82,
     var startDelayMs: Long = 3000L,
     var offsetAfterQrMs: Long = 250L,

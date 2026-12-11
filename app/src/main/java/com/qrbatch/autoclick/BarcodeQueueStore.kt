@@ -90,6 +90,15 @@ object BarcodeQueueStore {
         editor.apply()
     }
 
+    fun clearQueue(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ITEMS_JSON)
+            .remove(KEY_SIGNATURE)
+            .putInt(KEY_CURSOR, 0)
+            .apply()
+    }
+
     fun hasSavedQueue(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val raw = prefs.getString(KEY_ITEMS_JSON, "").orEmpty()

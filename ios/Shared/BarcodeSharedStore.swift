@@ -96,10 +96,10 @@ final class BarcodeSharedStore {
     static let shared = BarcodeSharedStore()
 
     static let appGroupId = "group.com.qrbatch.keyboard"
-    static let defaultChannelId = "qrb_umdJ5Ulx4GBdGQ4W5nB9"
+    static let defaultChannelId = ""
     static let defaultGithubRepo = "tonynguyenit2k/autoclick"
     static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
-    static let currentVersionName = "1.10.7"
+    static let currentVersionName = "1.10.8"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"
@@ -286,9 +286,21 @@ final class BarcodeSharedStore {
         return flag && isValidChannelId(ch)
     }
 
+    func clearSyncedQueue() {
+        writeToAll { store in
+            store.removeObject(forKey: keyItemsJson)
+            store.removeObject(forKey: keySignature)
+            store.set(0, forKey: keyCursor)
+            store.removeObject(forKey: keyLastSyncTime)
+        }
+    }
+
     func saveAccount(channelId: String, accountLabel: String, provider: String, githubRepo: String = "") {
         let cleanCh = channelId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidChannelId(cleanCh) else { return }
+        if getChannelId() != cleanCh {
+            clearSyncedQueue()
+        }
         let cleanLabel = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedLabel = cleanLabel.isEmpty ? "Tài khoản QRBatch (\(cleanCh.prefix(10)))" : String(cleanLabel.prefix(80))
         let normalizedProv: String
@@ -321,6 +333,9 @@ final class BarcodeSharedStore {
         guard isValidChannelId(cleanCh) else { return }
         let alreadyJoined = isInJoinedSession()
         let currentChannel = getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        if currentChannel != cleanCh {
+            clearSyncedQueue()
+        }
         let currentRepo = getGithubRepo()
         let existingLabel = readString(keyAccountLabel) ?? ""
         let cleanRepo = payload.githubRepo.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -347,6 +362,7 @@ final class BarcodeSharedStore {
     }
 
     func leaveJoinedSession() -> Bool {
+        clearSyncedQueue()
         let personalChannel = (readString(keyPersonalChannelId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let personalRepo = (readString(keyPersonalGithubRepo) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -383,6 +399,7 @@ final class BarcodeSharedStore {
     }
 
     func clearAccount() {
+        clearSyncedQueue()
         writeToAll { store in
             store.set(false, forKey: keyLoggedIn)
             store.set(false, forKey: keyJoinedSessionActive)
@@ -434,7 +451,7 @@ final class BarcodeSharedStore {
         if let saved = readString(keyChannelId), isValidChannelId(saved) {
             return saved
         }
-        if isValidChannelId(Self.defaultChannelId) {
+        if readBool(keyLoggedIn), isValidChannelId(Self.defaultChannelId) {
             return Self.defaultChannelId
         }
         return ""

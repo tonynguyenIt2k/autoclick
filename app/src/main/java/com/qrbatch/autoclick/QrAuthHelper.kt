@@ -140,11 +140,16 @@ object QrAuthHelper {
     }
 
     fun saveAccount(context: Context, data: QrAccountData) {
-        FirebaseSyncClient.saveChannelId(context, data.channelId)
+        val prevChannel = FirebaseSyncClient.getChannelId(context).trim()
+        val nextChannel = data.channelId.trim()
+        if (prevChannel != nextChannel) {
+            BarcodeQueueStore.clearQueue(context)
+        }
+        FirebaseSyncClient.saveChannelId(context, nextChannel)
         if (data.apkRepo.contains("/")) {
             AppUpdater.saveGithubRepo(context, data.apkRepo)
         }
-        val label = data.accountLabel.ifBlank { "Tài khoản QRBatch (${data.channelId.take(10)})" }
+        val label = data.accountLabel.ifBlank { "Tài khoản QRBatch (${nextChannel.take(10)})" }
         val normalizedProvider = when (data.provider.trim().lowercase()) {
             "google" -> "google"
             "password" -> "password"
@@ -166,10 +171,14 @@ object QrAuthHelper {
     fun enterJoinedSession(context: Context, data: JoinedSessionData) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val alreadyJoined = prefs.getBoolean(KEY_JOINED_SESSION_ACTIVE, false)
+        val currentChannel = FirebaseSyncClient.getChannelId(context).trim()
+        val nextChannel = data.channelId.trim()
+        if (currentChannel != nextChannel) {
+            BarcodeQueueStore.clearQueue(context)
+        }
         val editor = prefs.edit()
         if (!alreadyJoined) {
-            val currentChannel = FirebaseSyncClient.getChannelId(context).trim()
-            if (isValidChannelId(currentChannel) && currentChannel != data.channelId) {
+            if (isValidChannelId(currentChannel) && currentChannel != nextChannel) {
                 editor.putString(KEY_PERSONAL_CHANNEL, currentChannel)
                 editor.putString(KEY_PERSONAL_REPO, AppUpdater.getGithubRepo(context))
             }
@@ -186,13 +195,14 @@ object QrAuthHelper {
             .putString(KEY_JOINED_SESSION_OWNER, data.ownerName)
             .apply()
 
-        FirebaseSyncClient.saveChannelId(context, data.channelId)
+        FirebaseSyncClient.saveChannelId(context, nextChannel)
         if (data.apkRepo.contains("/")) {
             AppUpdater.saveGithubRepo(context, data.apkRepo)
         }
     }
 
     fun leaveJoinedSession(context: Context): Boolean {
+        BarcodeQueueStore.clearQueue(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val personalChannel = prefs.getString(KEY_PERSONAL_CHANNEL, "").orEmpty().trim()
         val personalRepo = prefs.getString(KEY_PERSONAL_REPO, "").orEmpty().trim()
@@ -257,6 +267,7 @@ object QrAuthHelper {
     }
 
     fun clearAccount(context: Context) {
+        BarcodeQueueStore.clearQueue(context)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_LOGGED_IN, false)
