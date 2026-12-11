@@ -21,6 +21,13 @@ struct QrAccountPayload: Equatable {
     let provider: String
 }
 
+struct SessionJoinPayload: Equatable {
+    let channelId: String
+    let sessionName: String
+    let ownerName: String
+    let githubRepo: String
+}
+
 enum BarcodeSubmitMode: String, CaseIterable {
     case enter = "enter"
     case tab = "tab"
@@ -92,7 +99,7 @@ final class BarcodeSharedStore {
     static let defaultChannelId = "qrb_umdJ5Ulx4GBdGQ4W5nB9"
     static let defaultGithubRepo = "tonynguyenit2k/autoclick"
     static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
-    static let currentVersionName = "1.10.6"
+    static let currentVersionName = "1.10.7"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"
@@ -114,6 +121,13 @@ final class BarcodeSharedStore {
     private let keyAuthProvider = "qrbatch_auth_provider"
     private let keyGithubRepo = "qrbatch_github_repo"
     private let keyHasSeenWelcome = "qrbatch_has_seen_welcome"
+
+    // Joined shared check session keys
+    private let keyPersonalChannelId = "qrbatch_personal_channel_id"
+    private let keyPersonalGithubRepo = "qrbatch_personal_github_repo"
+    private let keyJoinedSessionActive = "qrbatch_joined_session_active"
+    private let keyJoinedSessionName = "qrbatch_joined_session_name"
+    private let keyJoinedSessionOwner = "qrbatch_joined_session_owner"
 
     private var stores: [UserDefaults] {
         var list: [UserDefaults] = []
@@ -161,6 +175,26 @@ final class BarcodeSharedStore {
         guard trimmed.hasPrefix("qrs_"), trimmed.count >= 24, trimmed.count <= 64 else { return false }
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
         return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    func parseSessionJoinPayload(from raw: String) -> SessionJoinPayload? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.lowercased().hasPrefix("qrbatch://join") else { return nil }
+        guard let comps = URLComponents(string: text), let items = comps.queryItems else { return nil }
+        var foundChannel: String?
+        for name in ["c", "channel", "channelId"] {
+            if let val = items.first(where: { $0.name == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+               isValidChannelId(val) {
+                foundChannel = val
+                break
+            }
+        }
+        guard let ch = foundChannel else { return nil }
+        let rawName = items.first(where: { $0.name == "s" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sessionName = rawName.isEmpty ? "Phiên kiểm chung" : String(rawName.prefix(60))
+        let ownerName = String((items.first(where: { $0.name == "o" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").prefix(60))
+        let repo = items.first(where: { $0.name == "r" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return SessionJoinPayload(channelId: ch, sessionName: sessionName, ownerName: ownerName, githubRepo: repo)
     }
 
     func parseWebLoginSessionId(from raw: String) -> String? {
@@ -271,18 +305,94 @@ final class BarcodeSharedStore {
             store.set(resolvedLabel, forKey: keyAccountLabel)
             store.set(normalizedProv, forKey: keyAuthProvider)
             store.set(true, forKey: keyHasSeenWelcome)
+            store.set(false, forKey: keyJoinedSessionActive)
+            store.removeObject(forKey: keyJoinedSessionName)
+            store.removeObject(forKey: keyJoinedSessionOwner)
+            store.removeObject(forKey: keyPersonalChannelId)
+            store.removeObject(forKey: keyPersonalGithubRepo)
             if cleanRepo.contains("/") {
                 store.set(cleanRepo, forKey: keyGithubRepo)
             }
         }
     }
 
+    func enterJoinedSession(_ payload: SessionJoinPayload) {
+        let cleanCh = payload.channelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidChannelId(cleanCh) else { return }
+        let alreadyJoined = isInJoinedSession()
+        let currentChannel = getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentRepo = getGithubRepo()
+        let existingLabel = readString(keyAccountLabel) ?? ""
+        let cleanRepo = payload.githubRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        writeToAll { store in
+            if !alreadyJoined && isValidChannelId(currentChannel) && currentChannel != cleanCh {
+                store.set(currentChannel, forKey: keyPersonalChannelId)
+                store.set(currentRepo, forKey: keyPersonalGithubRepo)
+            }
+            if existingLabel.isEmpty {
+                store.set("Thành viên (iPhone)", forKey: keyAccountLabel)
+                store.set("qr", forKey: keyAuthProvider)
+            }
+            store.set(cleanCh, forKey: keyChannelId)
+            store.set(true, forKey: keyLoggedIn)
+            store.set(true, forKey: keyHasSeenWelcome)
+            store.set(true, forKey: keyJoinedSessionActive)
+            store.set(payload.sessionName.isEmpty ? "Phiên kiểm chung" : payload.sessionName, forKey: keyJoinedSessionName)
+            store.set(payload.ownerName, forKey: keyJoinedSessionOwner)
+            if cleanRepo.contains("/") {
+                store.set(cleanRepo, forKey: keyGithubRepo)
+            }
+        }
+    }
+
+    func leaveJoinedSession() -> Bool {
+        let personalChannel = (readString(keyPersonalChannelId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let personalRepo = (readString(keyPersonalGithubRepo) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if isValidChannelId(personalChannel) {
+            writeToAll { store in
+                store.set(personalChannel, forKey: keyChannelId)
+                if personalRepo.contains("/") {
+                    store.set(personalRepo, forKey: keyGithubRepo)
+                }
+                store.set(false, forKey: keyJoinedSessionActive)
+                store.removeObject(forKey: keyJoinedSessionName)
+                store.removeObject(forKey: keyJoinedSessionOwner)
+                store.removeObject(forKey: keyPersonalChannelId)
+                store.removeObject(forKey: keyPersonalGithubRepo)
+            }
+            return true
+        } else {
+            clearAccount()
+            return false
+        }
+    }
+
+    func isInJoinedSession() -> Bool {
+        return readBool(keyJoinedSessionActive) && isValidChannelId(getChannelId())
+    }
+
+    func getJoinedSessionName() -> String {
+        let saved = (readString(keyJoinedSessionName) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return saved.isEmpty ? "Phiên kiểm chung" : saved
+    }
+
+    func getJoinedSessionOwner() -> String {
+        return (readString(keyJoinedSessionOwner) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func clearAccount() {
         writeToAll { store in
             store.set(false, forKey: keyLoggedIn)
+            store.set(false, forKey: keyJoinedSessionActive)
             store.removeObject(forKey: keyAccountLabel)
             store.removeObject(forKey: keyAuthProvider)
             store.removeObject(forKey: keyChannelId)
+            store.removeObject(forKey: keyJoinedSessionName)
+            store.removeObject(forKey: keyJoinedSessionOwner)
+            store.removeObject(forKey: keyPersonalChannelId)
+            store.removeObject(forKey: keyPersonalGithubRepo)
         }
     }
 

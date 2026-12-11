@@ -168,6 +168,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var updateNotesText: TextView
     private lateinit var updateActionBtn: TextView
 
+    // Joined Check Session Banner Views
+    private lateinit var joinedSessionBanner: LinearLayout
+    private lateinit var joinedSessionTitleText: TextView
+    private lateinit var joinedSessionSubText: TextView
+
     // Floating Launch CTA (Tab 0) & Liquid Glass Dock
     private lateinit var floatingLaunchBtn: LinearLayout
     private lateinit var floatingLaunchIcon: ImageView
@@ -217,28 +222,52 @@ class MainActivity : AppCompatActivity() {
         val raw = result.contents?.trim().orEmpty()
         if (raw.isEmpty()) return@registerForActivityResult
 
+        // 1. Scan QR to join a check session (qrbatch://join?c=...&s=...&o=...)
+        val joinSession = QrAuthHelper.parseSessionJoinPayload(raw)
+        if (joinSession != null) {
+            handleJoinCheckSession(joinSession)
+            return@registerForActivityResult
+        }
+
+        // 2. Scan QR to approve Web login (qrbatch://weblogin?s=...)
         val webSessionId = QrAuthHelper.parseWebLoginSessionId(raw)
-        if (webSessionId == null) {
+        if (webSessionId != null) {
+            if (!QrAuthHelper.isLoggedIn(this)) {
+                AlertDialog.Builder(this)
+                    .setTitle("App điện thoại chưa đăng nhập")
+                    .setMessage(
+                        "Vui lòng đăng nhập trên ứng dụng bằng Email/Mật khẩu hoặc Google trước khi phê duyệt QR cho Web."
+                    )
+                    .setPositiveButton("Đã hiểu", null)
+                    .show()
+                return@registerForActivityResult
+            }
+            promptConfirmWebQrLogin(webSessionId)
+            return@registerForActivityResult
+        }
+
+        // 3. Scan QR to pair/sign in directly (qrbatch://pair?c=... or raw qrb_...)
+        val pairPayload = QrAuthHelper.parseQrPayload(raw)
+        if (pairPayload != null) {
+            QrAuthHelper.saveAccount(this, pairPayload)
+            channelInput.setText(pairPayload.channelId)
+            refreshQrAccountUi()
+            dismissWelcomeScreen()
+            updateAccessGates()
             Toast.makeText(
                 this,
-                "Mã QR không phải mã đăng nhập Web QRBatch. Hãy mở mục Quét QR trên trình duyệt Web.",
-                Toast.LENGTH_LONG
+                "Đã kết nối kênh đồng bộ! Đang tải danh sách mã...",
+                Toast.LENGTH_SHORT
             ).show()
+            triggerFirebaseSync(forceApply = true, showToast = false)
             return@registerForActivityResult
         }
 
-        if (!QrAuthHelper.isLoggedIn(this)) {
-            AlertDialog.Builder(this)
-                .setTitle("App điện thoại chưa đăng nhập")
-                .setMessage(
-                    "Vui lòng đăng nhập trên ứng dụng bằng Email/Mật khẩu hoặc Google trước khi phê duyệt QR cho Web."
-                )
-                .setPositiveButton("Đã hiểu", null)
-                .show()
-            return@registerForActivityResult
-        }
-
-        promptConfirmWebQrLogin(webSessionId)
+        Toast.makeText(
+            this,
+            "Mã QR không phải mã tham gia phiên kiểm hoặc mã đăng nhập Web QRBatch.",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private val pollRunnable = object : Runnable {
@@ -457,6 +486,55 @@ class MainActivity : AppCompatActivity() {
         statusStrip.addView(versionChip)
         content.addView(statusStrip)
 
+        // Joined Check Session Banner (Visible when participating in a shared session via QR)
+        joinedSessionBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = makeRoundedBg(colEmeraldBg, 14f, colEmeraldBorder, 1.2f)
+            setPadding(dp(14f), dp(12f), dp(12f), dp(12f))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14f) }
+        }
+        val joinedTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(10f)
+            }
+        }
+        joinedSessionTitleText = TextView(this).apply {
+            text = "Đang kiểm chung"
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colEmeraldText))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        joinedSessionSubText = TextView(this).apply {
+            text = "Đồng bộ trực tiếp tiến độ & bảng mã"
+            textSize = 11.5f
+            setTextColor(Color.parseColor(colEmeraldText))
+            setPadding(0, dp(2f), 0, 0)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        joinedTextCol.addView(joinedSessionTitleText)
+        joinedTextCol.addView(joinedSessionSubText)
+        val leaveSessionBtn = TextView(this).apply {
+            text = "Rời phiên"
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colError))
+            background = makeRoundedBg(colSurfaceCard, 10f, colError, 1f)
+            setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
+            setOnClickListener { leaveJoinedSessionAndSync() }
+        }
+        joinedSessionBanner.addView(joinedTextCol)
+        joinedSessionBanner.addView(leaveSessionBtn)
+        content.addView(joinedSessionBanner)
+
         // Update Banner (Visible only when newer release exists)
         updateBannerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -591,6 +669,36 @@ class MainActivity : AppCompatActivity() {
         imeBtnRow.addView(enableImeBtn)
         imeBtnRow.addView(selectImeBtn)
         imeCard.addView(imeBtnRow)
+
+        val joinSessionQrBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(colPrimaryFixed, 11f, colPrimaryBtn, 1f)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(12f), dp(11f), dp(12f), dp(11f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10f) }
+            setOnClickListener {
+                launchQrLoginScanner("Đưa mã QR tham gia phiên kiểm vào khung vuông")
+            }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_qr_scanner)
+                setColorFilter(Color.parseColor(colPrimary))
+                layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+                    rightMargin = dp(8f)
+                }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Quét QR tham gia phiên kiểm"
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(colPrimary))
+            })
+        }
+        imeCard.addView(joinSessionQrBtn)
         content.addView(imeCard)
 
         // CARD 1: TRẠNG THÁI HỆ THỐNG
@@ -1100,7 +1208,7 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(12f) }
         }
         qrHeader.addView(TextView(this).apply {
-            text = "Phê duyệt đăng nhập Web"
+            text = "Quét QR · Phiên kiểm / Web"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(colInk))
@@ -1115,6 +1223,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
         })
         qrCard.addView(qrHeader)
+
+        qrCard.addView(TextView(this).apply {
+            text = "Quét mã QR tham gia phiên kiểm của đồng đội để dùng chung danh sách & tiến độ, hoặc quét QR phê duyệt đăng nhập Web."
+            textSize = 12f
+            setTextColor(Color.parseColor(colInkMuted))
+            setPadding(0, 0, 0, dp(10f))
+        })
 
         // Dark Scanner Preview Box (#283044) with Corner Brackets
         val scannerBox = FrameLayout(this).apply {
@@ -1798,7 +1913,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleIncomingAuthIntent(incomingIntent: Intent?) {
         val rawUri = incomingIntent?.data?.toString()?.trim().orEmpty()
-        if (rawUri.isEmpty() || !rawUri.startsWith("qrbatch://pair")) return
+        if (rawUri.isEmpty()) return
+
+        if (rawUri.startsWith("qrbatch://join", ignoreCase = true)) {
+            val joinInfo = QrAuthHelper.parseSessionJoinPayload(rawUri) ?: return
+            handleJoinCheckSession(joinInfo)
+            incomingIntent?.data = null
+            return
+        }
+
+        if (!rawUri.startsWith("qrbatch://pair", ignoreCase = true)) return
 
         val parsed = QrAuthHelper.parseQrPayload(rawUri) ?: return
         QrAuthHelper.saveAccount(this, parsed)
@@ -1818,6 +1942,61 @@ class MainActivity : AppCompatActivity() {
         incomingIntent?.data = null
     }
 
+    private fun handleJoinCheckSession(info: QrAuthHelper.JoinedSessionData) {
+        QrAuthHelper.enterJoinedSession(this, info)
+        channelInput.setText(info.channelId)
+        refreshQrAccountUi()
+        dismissWelcomeScreen()
+        updateAccessGates()
+
+        Toast.makeText(
+            this,
+            "Đang tham gia phiên kiểm: ${info.sessionName}...",
+            Toast.LENGTH_SHORT
+        ).show()
+
+        FirebaseSyncClient.fetchLatest(this, true) { res ->
+            if (res.success) {
+                if (res.changed) {
+                    applyConfigToInputs()
+                }
+                FirebaseSyncClient.fetchCheckProgress(this) { remote ->
+                    val queueSize = BarcodeQueueStore.loadExpandedQueue(this).size
+                    if (remote != null && queueSize > 0) {
+                        val clamped = remote.cursorIndex.coerceIn(0, queueSize)
+                        BarcodeQueueStore.setCursor(this, clamped)
+                    }
+                    refreshBarcodeImeUi()
+                    refreshQrAccountUi()
+                    val cursorNow = BarcodeQueueStore.getCursor(this)
+                    val progressMsg = if (queueSize > 0) " · Tiến độ $cursorNow/$queueSize" else ""
+                    Toast.makeText(
+                        this,
+                        "Đã tham gia phiên: ${info.sessionName}$progressMsg",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else {
+                refreshBarcodeImeUi()
+                refreshQrAccountUi()
+                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun leaveJoinedSessionAndSync() {
+        val stayedLoggedIn = QrAuthHelper.leaveJoinedSession(this)
+        channelInput.setText(FirebaseSyncClient.getChannelId(this))
+        refreshQrAccountUi()
+        updateAccessGates()
+        if (stayedLoggedIn) {
+            Toast.makeText(this, "Đã rời phiên chung và quay về tài khoản cá nhân.", Toast.LENGTH_SHORT).show()
+            triggerFirebaseSync(forceApply = true, showToast = false)
+        } else {
+            Toast.makeText(this, "Đã rời phiên kiểm.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun launchGoogleSignIn() {
         try {
             val authUrl = QrAuthHelper.buildGoogleAuthUrl()
@@ -1828,11 +2007,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun launchQrLoginScanner() {
+    private fun launchQrLoginScanner(promptText: String = "Đưa mã QR phiên kiểm hoặc QR Web vào khung vuông") {
         val options = ScanOptions().apply {
             setCaptureActivity(QrScanActivity::class.java)
             setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            setPrompt("Đưa mã QR Web vào khung hình vuông")
+            setPrompt(promptText)
             setBeepEnabled(true)
             setOrientationLocked(true)
         }
@@ -2215,9 +2394,38 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(48f)
-            )
+            ).apply { bottomMargin = dp(10f) }
         }
         card.addView(googleBtn)
+
+        val scanJoinBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = makeRoundedBg(colEmeraldBg, 12f, colEmeraldBorder, 1f)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48f)
+            )
+            setOnClickListener {
+                launchQrLoginScanner("Quét mã QR tham gia phiên kiểm hoặc ghép nối")
+            }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_qr_scanner)
+                setColorFilter(Color.parseColor(colEmeraldText))
+                layoutParams = LinearLayout.LayoutParams(dp(18f), dp(18f)).apply {
+                    rightMargin = dp(8f)
+                }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Quét QR tham gia phiên kiểm"
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(colEmeraldText))
+            })
+        }
+        card.addView(scanJoinBtn)
 
         col.addView(card)
 
@@ -2497,21 +2705,42 @@ class MainActivity : AppCompatActivity() {
         val label = QrAuthHelper.getAccountLabel(this)
         val provider = QrAuthHelper.getAuthProvider(this)
         val ch = FirebaseSyncClient.getChannelId(this)
+        val inJoinedSession = QrAuthHelper.isInJoinedSession(this)
 
         channelCodePreview.text = ch.ifBlank { "Chưa có mã kênh" }
+
+        if (inJoinedSession) {
+            val sessionName = QrAuthHelper.getJoinedSessionName(this)
+            val ownerName = QrAuthHelper.getJoinedSessionOwner(this)
+            val queueSize = BarcodeQueueStore.loadExpandedQueue(this).size
+            val cursorNow = BarcodeQueueStore.getCursor(this).coerceIn(0, queueSize)
+            joinedSessionBanner.visibility = View.VISIBLE
+            joinedSessionTitleText.text = "Phiên chung: $sessionName"
+            val ownerPart = if (ownerName.isNotBlank()) "Chủ phiên: $ownerName" else "Đã kết nối phiên kiểm"
+            val progressPart = if (queueSize > 0) " · Tiến độ $cursorNow/$queueSize" else ""
+            joinedSessionSubText.text = "$ownerPart$progressPart"
+        } else {
+            joinedSessionBanner.visibility = View.GONE
+        }
 
         if (loggedIn && label.isNotBlank()) {
             profileAvatarInitial.text = label.trim().take(1).uppercase()
             profileAccountName.text = label
-            profileProviderSubtitle.text = when (provider) {
-                "google" -> "Đăng nhập bằng Google"
-                "password" -> "Đăng nhập bằng Email & Mật khẩu"
-                else -> "Tài khoản QRBatch"
+            profileProviderSubtitle.text = if (inJoinedSession) {
+                "Đang tham gia phiên: ${QrAuthHelper.getJoinedSessionName(this)}"
+            } else {
+                when (provider) {
+                    "google" -> "Đăng nhập bằng Google"
+                    "password" -> "Đăng nhập bằng Email & Mật khẩu"
+                    else -> "Tài khoản QRBatch"
+                }
             }
-            profileSyncBadge.text = "Đang đồng bộ"
+            profileSyncBadge.text = if (inJoinedSession) "Phiên chung" else "Đang đồng bộ"
             profileSyncBadge.setTextColor(Color.parseColor(colEmeraldText))
             profileSyncBadge.background = makeRoundedBg(colEmeraldBg, 99f)
-            if (dashSyncAccountText.text.startsWith("Đang chờ")) {
+            if (inJoinedSession) {
+                dashSyncAccountText.text = "Phiên chung · ${QrAuthHelper.getJoinedSessionName(this)}"
+            } else if (dashSyncAccountText.text.startsWith("Đang chờ") || dashSyncAccountText.text.startsWith("Phiên chung")) {
                 dashSyncAccountText.text = "Đã đồng bộ · $label"
             }
         } else {
@@ -3299,7 +3528,20 @@ class MainActivity : AppCompatActivity() {
                 if (res.changed) {
                     applyConfigToInputs()
                 }
-                refreshBarcodeImeUi()
+                if (forceApply) {
+                    FirebaseSyncClient.fetchCheckProgress(this) { remote ->
+                        val queueSize = BarcodeQueueStore.loadExpandedQueue(this).size
+                        if (remote != null && queueSize > 0) {
+                            val clamped = remote.cursorIndex.coerceIn(0, queueSize)
+                            BarcodeQueueStore.setCursor(this, clamped)
+                        }
+                        refreshBarcodeImeUi()
+                        refreshQrAccountUi()
+                    }
+                } else {
+                    refreshBarcodeImeUi()
+                    refreshQrAccountUi()
+                }
                 val prodInfo = if (res.productCount > 0) " · ${res.productCount} mã SP" else ""
                 firebaseStatusText.text = "${res.message}$prodInfo"
                 firebaseStatusText.setTextColor(Color.parseColor(colEmeraldText))
@@ -3307,7 +3549,11 @@ class MainActivity : AppCompatActivity() {
                 if (res.syncedAtLabel.isNotBlank()) {
                     lastSyncTimeLabel.text = res.syncedAtLabel
                 }
-                dashSyncAccountText.text = "Đã đồng bộ · $label"
+                dashSyncAccountText.text = if (QrAuthHelper.isInJoinedSession(this)) {
+                    "Phiên chung · ${QrAuthHelper.getJoinedSessionName(this)}"
+                } else {
+                    "Đã đồng bộ · $label"
+                }
                 dashSyncAccountText.setTextColor(Color.parseColor(colEmeraldText))
                 dashSyncPill.background = makeRoundedBg(colEmeraldBg, 99f)
                 dashStatusDot.background = GradientDrawable().apply {

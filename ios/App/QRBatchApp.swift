@@ -27,12 +27,18 @@ final class AppViewModel: ObservableObject {
     @Published var channelId: String
     @Published var productCount: Int
     @Published var queueCount: Int
+    @Published var currentCursorIndex: Int
     @Published var lastSyncLabel: String
     @Published var syncStatusText: String = "Sẵn sàng đồng bộ danh sách từ QRBatch Web"
     @Published var isSyncing: Bool = false
     @Published var themeMode: KeyboardThemeMode
     @Published var fireIntervalMs: Int
     @Published var autoEnterEnabled: Bool
+
+    // Joined shared check session state
+    @Published var isInJoinedSession: Bool
+    @Published var joinedSessionName: String
+    @Published var joinedSessionOwner: String
 
     // Update checker state
     @Published var checkingUpdate: Bool = false
@@ -56,30 +62,40 @@ final class AppViewModel: ObservableObject {
     init() {
         let loggedIn = store.isLoggedIn()
         let seenWelcome = store.hasSeenWelcome()
+        let qCount = store.loadExpandedQueue().count
         self.isLoggedIn = loggedIn
         self.showWelcome = !seenWelcome && !loggedIn
         self.accountLabel = store.getAccountLabel()
         self.authProviderDisplay = store.getAuthProviderDisplay()
         self.channelId = store.getChannelId()
         self.productCount = store.getProductCount()
-        self.queueCount = store.loadExpandedQueue().count
+        self.queueCount = qCount
+        self.currentCursorIndex = min(store.getCursor(), qCount)
         self.lastSyncLabel = store.getLastSyncLabel()
         self.themeMode = store.getThemeMode()
         self.fireIntervalMs = store.getFireIntervalMs()
         self.autoEnterEnabled = store.getSubmitMode().isActive
+        self.isInJoinedSession = store.isInJoinedSession()
+        self.joinedSessionName = store.getJoinedSessionName()
+        self.joinedSessionOwner = store.getJoinedSessionOwner()
     }
 
     func refreshFromStore() {
+        let qCount = store.loadExpandedQueue().count
         isLoggedIn = store.isLoggedIn()
         accountLabel = store.getAccountLabel()
         authProviderDisplay = store.getAuthProviderDisplay()
         channelId = store.getChannelId()
         productCount = store.getProductCount()
-        queueCount = store.loadExpandedQueue().count
+        queueCount = qCount
+        currentCursorIndex = min(store.getCursor(), qCount)
         lastSyncLabel = store.getLastSyncLabel()
         themeMode = store.getThemeMode()
         fireIntervalMs = store.getFireIntervalMs()
         autoEnterEnabled = store.getSubmitMode().isActive
+        isInJoinedSession = store.isInJoinedSession()
+        joinedSessionName = store.getJoinedSessionName()
+        joinedSessionOwner = store.getJoinedSessionOwner()
     }
 
     func setThemeMode(_ mode: KeyboardThemeMode) {
@@ -146,9 +162,70 @@ final class AppViewModel: ObservableObject {
         syncStatusText = "Đang đồng bộ danh sách mã từ Firebase..."
         FirebaseSyncClient.fetchLatest(channelId: ch) { [weak self] res in
             guard let self = self else { return }
-            self.isSyncing = false
-            self.refreshFromStore()
-            self.syncStatusText = res.message
+            if res.success {
+                FirebaseSyncClient.fetchCheckProgress { [weak self] remote in
+                    guard let self = self else { return }
+                    let qCount = self.store.loadExpandedQueue().count
+                    if let remote = remote, qCount > 0 {
+                        let clamped = max(0, min(qCount, remote.cursorIndex))
+                        self.store.setCursor(clamped)
+                    }
+                    self.isSyncing = false
+                    self.refreshFromStore()
+                    self.syncStatusText = res.message
+                }
+            } else {
+                self.isSyncing = false
+                self.refreshFromStore()
+                self.syncStatusText = res.message
+            }
+        }
+    }
+
+    func joinCheckSession(_ payload: SessionJoinPayload) {
+        store.enterJoinedSession(payload)
+        refreshFromStore()
+        showWelcome = false
+        isSyncing = true
+        syncStatusText = "Đang tải phiên kiểm \(payload.sessionName)..."
+
+        FirebaseSyncClient.fetchLatest(channelId: payload.channelId) { [weak self] res in
+            guard let self = self else { return }
+            if res.success {
+                FirebaseSyncClient.fetchCheckProgress { [weak self] remote in
+                    guard let self = self else { return }
+                    let qCount = self.store.loadExpandedQueue().count
+                    if let remote = remote, qCount > 0 {
+                        let clamped = max(0, min(qCount, remote.cursorIndex))
+                        self.store.setCursor(clamped)
+                    }
+                    self.isSyncing = false
+                    self.refreshFromStore()
+                    let progressPart = qCount > 0 ? "\nTiến độ đồng bộ: \(self.currentCursorIndex)/\(qCount) lượt." : ""
+                    let ownerPart = payload.ownerName.isEmpty ? "" : "\nChủ phiên: \(payload.ownerName)"
+                    self.syncStatusText = "Đã tham gia phiên: \(payload.sessionName)"
+                    self.presentAlert(
+                        title: "Đã tham gia phiên kiểm",
+                        message: "Phiên: \(payload.sessionName)\(ownerPart)\(progressPart)\nMở bàn phím QRBatch và bấm Tự bắn để tiếp tục ngay."
+                    )
+                }
+            } else {
+                self.isSyncing = false
+                self.refreshFromStore()
+                self.syncStatusText = res.message
+                self.presentAlert(title: "Không thể tải phiên kiểm", message: res.message)
+            }
+        }
+    }
+
+    func leaveJoinedSession() {
+        let stayedLoggedIn = store.leaveJoinedSession()
+        refreshFromStore()
+        if stayedLoggedIn {
+            syncStatusText = "Đã quay về tài khoản cá nhân."
+            syncNow()
+        } else {
+            syncStatusText = "Đã rời phiên kiểm."
         }
     }
 
@@ -175,7 +252,12 @@ final class AppViewModel: ObservableObject {
     }
 
     func handleIncomingUrl(_ url: URL) {
-        if let payload = store.parseQrPayload(from: url.absoluteString) {
+        let raw = url.absoluteString
+        if let joinPayload = store.parseSessionJoinPayload(from: raw) {
+            joinCheckSession(joinPayload)
+            return
+        }
+        if let payload = store.parseQrPayload(from: raw) {
             completeSignIn(
                 channelId: payload.channelId,
                 accountLabel: payload.accountLabel,
@@ -184,12 +266,17 @@ final class AppViewModel: ObservableObject {
             )
             return
         }
-        if let webSessionId = store.parseWebLoginSessionId(from: url.absoluteString) {
+        if let webSessionId = store.parseWebLoginSessionId(from: raw) {
             approveWebQrLogin(sessionId: webSessionId)
         }
     }
 
     func handleScannedQr(_ raw: String) -> String? {
+        if let joinPayload = store.parseSessionJoinPayload(from: raw) {
+            joinCheckSession(joinPayload)
+            return nil
+        }
+
         if let webSessionId = store.parseWebLoginSessionId(from: raw) {
             if !isLoggedIn {
                 return "Vui lòng đăng nhập trên iPhone trước khi quét QR phê duyệt cho Web."
@@ -207,7 +294,7 @@ final class AppViewModel: ObservableObject {
             )
             return nil
         }
-        return "Mã QR không phải mã ghép nối kênh QRBatch hoặc mã đăng nhập Web hợp lệ."
+        return "Mã QR không phải mã tham gia phiên kiểm, mã ghép nối kênh hoặc mã đăng nhập Web hợp lệ."
     }
 
     func approveWebQrLogin(sessionId: String) {
@@ -584,7 +671,7 @@ struct AuthGateView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "qrcode.viewfinder")
                                     .font(.system(size: 18, weight: .semibold))
-                                Text("Quét mã QR ghép nối từ Web")
+                                Text("Quét QR tham gia phiên kiểm / ghép nối")
                                     .font(.subheadline.bold())
                             }
                             .frame(maxWidth: .infinity)
@@ -713,6 +800,7 @@ struct DashboardTabView: View {
 
     @ObservedObject var model: AppViewModel
     @State private var copiedNotice: Bool = false
+    @State private var showScanner: Bool = false
     @State private var testInput: String = ""
     @State private var testLogs: [String] = []
     @FocusState private var isTestInputFocused: Bool
@@ -721,6 +809,42 @@ struct DashboardTabView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    // Active Joined Check Session Banner
+                    if model.isInJoinedSession {
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.2.fill")
+                                .font(.title3)
+                                .foregroundColor(Color(red: 0.02, green: 0.47, blue: 0.34))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Phiên chung: \(model.joinedSessionName)")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(Color(red: 0.02, green: 0.47, blue: 0.34))
+                                    .lineLimit(1)
+                                Text((model.joinedSessionOwner.isEmpty ? "Đang đồng bộ trực tiếp" : "Chủ phiên: \(model.joinedSessionOwner)") + " · Tiến độ \(model.currentCursorIndex)/\(model.queueCount)")
+                                    .font(.caption)
+                                    .foregroundColor(Color(red: 0.02, green: 0.47, blue: 0.34).opacity(0.88))
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button("Rời phiên") {
+                                model.leaveJoinedSession()
+                            }
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color(UIColor.systemBackground))
+                            .foregroundColor(.red)
+                            .cornerRadius(8)
+                        }
+                        .padding(14)
+                        .background(Color(red: 0.063, green: 0.725, blue: 0.506).opacity(0.16))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(Color(red: 0.063, green: 0.725, blue: 0.506).opacity(0.45), lineWidth: 1)
+                        )
+                        .cornerRadius(14)
+                    }
+
                     // Auto Update Banner (appears when a newer .IPA is available on GitHub)
                     if let info = model.updateInfo, info.isNewer {
                         Button {
@@ -834,6 +958,18 @@ struct DashboardTabView: View {
                                     .background(Color(UIColor.tertiarySystemBackground))
                                     .cornerRadius(10)
                             }
+                        }
+
+                        Button {
+                            showScanner = true
+                        } label: {
+                            Label("Quét QR tham gia phiên kiểm", systemImage: "qrcode.viewfinder")
+                                .font(.footnote.bold())
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color(red: 0.114, green: 0.306, blue: 0.847).opacity(0.12))
+                                .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                .cornerRadius(10)
                         }
                     }
                     .padding(16)
@@ -1018,6 +1154,14 @@ struct DashboardTabView: View {
             }
             .navigationTitle("QRBatch iOS")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showScanner) {
+                QrCameraScannerSheet { scanned in
+                    showScanner = false
+                    if let err = model.handleScannedQr(scanned) {
+                        model.presentAlert(title: "Quét mã QR", message: err)
+                    }
+                }
+            }
         }
         .navigationViewStyle(.stack)
     }
@@ -1034,16 +1178,16 @@ struct AccountQrTabView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    // Card 1: Web QR Login Scanner
+                    // Card 1: Session Join & Web QR Login Scanner
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             Image(systemName: "qrcode.viewfinder")
                                 .font(.title2)
                                 .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Quét QR Đăng nhập Web")
+                                Text("Quét QR · Phiên kiểm / Web")
                                     .font(.subheadline.bold())
-                                Text("Quét mã QR trên trình duyệt máy tính để đăng nhập ngay, hoặc quét mã ghép nối kênh mới.")
+                                Text("Quét mã QR phiên kiểm của đồng đội để tham gia kiểm chung, hoặc quét QR đăng nhập trình duyệt Web.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                             }
@@ -1052,7 +1196,7 @@ struct AccountQrTabView: View {
                         Button {
                             showScanner = true
                         } label: {
-                            Label("Mở Camera quét mã QR", systemImage: "camera.viewfinder")
+                            Label("Quét QR tham gia phiên kiểm / Web", systemImage: "camera.viewfinder")
                                 .font(.subheadline.bold())
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
@@ -1126,6 +1270,32 @@ struct AccountQrTabView: View {
                         .padding(10)
                         .background(Color(UIColor.systemBackground))
                         .cornerRadius(10)
+
+                        if model.isInJoinedSession {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Đang kiểm chung: \(model.joinedSessionName)")
+                                        .font(.caption.bold())
+                                        .foregroundColor(Color(red: 0.02, green: 0.47, blue: 0.34))
+                                    Text("Tiến độ: \(model.currentCursorIndex)/\(model.queueCount) lượt")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Button("Rời phiên") {
+                                    model.leaveJoinedSession()
+                                }
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(Color.red.opacity(0.12))
+                                .foregroundColor(.red)
+                                .cornerRadius(8)
+                            }
+                            .padding(10)
+                            .background(Color(red: 0.063, green: 0.725, blue: 0.506).opacity(0.14))
+                            .cornerRadius(10)
+                        }
                     }
                     .padding(16)
                     .background(Color(UIColor.secondarySystemBackground))

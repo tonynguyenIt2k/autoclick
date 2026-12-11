@@ -33,6 +33,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="qrbatch" android:host="pair" />
+                <data android:scheme="qrbatch" android:host="join" />
             </intent-filter>
         </activity>
 

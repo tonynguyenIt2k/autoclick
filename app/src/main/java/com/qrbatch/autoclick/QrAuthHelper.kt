@@ -17,12 +17,24 @@ object QrAuthHelper {
     private const val KEY_ACCOUNT_LABEL = "qr_account_label"
     private const val KEY_LOGGED_IN = "qr_logged_in"
     private const val KEY_AUTH_PROVIDER = "qr_auth_provider"
+    private const val KEY_PERSONAL_CHANNEL = "qr_personal_channel_id"
+    private const val KEY_PERSONAL_REPO = "qr_personal_apk_repo"
+    private const val KEY_JOINED_SESSION_ACTIVE = "qr_joined_session_active"
+    private const val KEY_JOINED_SESSION_NAME = "qr_joined_session_name"
+    private const val KEY_JOINED_SESSION_OWNER = "qr_joined_session_owner"
 
     data class QrAccountData(
         val channelId: String,
         val apkRepo: String = "",
         val accountLabel: String = "",
         val provider: String = "qr"
+    )
+
+    data class JoinedSessionData(
+        val channelId: String,
+        val sessionName: String = "Phiên kiểm chung",
+        val ownerName: String = "",
+        val apkRepo: String = ""
     )
 
     private val channelRegex = Regex("^[a-zA-Z0-9_-]{16,64}$")
@@ -36,6 +48,28 @@ object QrAuthHelper {
     fun isValidChannelId(id: String): Boolean = channelRegex.matches(id.trim())
 
     fun isValidWebSessionId(id: String): Boolean = webSessionRegex.matches(id.trim())
+
+    fun parseSessionJoinPayload(raw: String): JoinedSessionData? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        if (!text.startsWith("qrbatch://join", ignoreCase = true)) return null
+        return try {
+            val uri = Uri.parse(text)
+            val channel = (uri.getQueryParameter("c") ?: uri.getQueryParameter("channel") ?: "").trim()
+            if (!isValidChannelId(channel)) return null
+            val sessionName = (uri.getQueryParameter("s") ?: "").trim().take(60).ifBlank { "Phiên kiểm chung" }
+            val ownerName = (uri.getQueryParameter("o") ?: "").trim().take(60)
+            val repo = (uri.getQueryParameter("r") ?: "").trim()
+            JoinedSessionData(
+                channelId = channel,
+                sessionName = sessionName,
+                ownerName = ownerName,
+                apkRepo = repo
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun parseWebLoginSessionId(raw: String): String? {
         val text = raw.trim()
@@ -121,7 +155,86 @@ object QrAuthHelper {
             .putBoolean(KEY_LOGGED_IN, true)
             .putString(KEY_ACCOUNT_LABEL, label)
             .putString(KEY_AUTH_PROVIDER, normalizedProvider)
+            .putBoolean(KEY_JOINED_SESSION_ACTIVE, false)
+            .remove(KEY_JOINED_SESSION_NAME)
+            .remove(KEY_JOINED_SESSION_OWNER)
+            .remove(KEY_PERSONAL_CHANNEL)
+            .remove(KEY_PERSONAL_REPO)
             .apply()
+    }
+
+    fun enterJoinedSession(context: Context, data: JoinedSessionData) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val alreadyJoined = prefs.getBoolean(KEY_JOINED_SESSION_ACTIVE, false)
+        val editor = prefs.edit()
+        if (!alreadyJoined) {
+            val currentChannel = FirebaseSyncClient.getChannelId(context).trim()
+            if (isValidChannelId(currentChannel) && currentChannel != data.channelId) {
+                editor.putString(KEY_PERSONAL_CHANNEL, currentChannel)
+                editor.putString(KEY_PERSONAL_REPO, AppUpdater.getGithubRepo(context))
+            }
+        }
+        val existingLabel = prefs.getString(KEY_ACCOUNT_LABEL, "").orEmpty().trim()
+        if (existingLabel.isEmpty()) {
+            editor.putString(KEY_ACCOUNT_LABEL, "Thành viên (Android)")
+            editor.putString(KEY_AUTH_PROVIDER, "qr")
+        }
+        editor
+            .putBoolean(KEY_LOGGED_IN, true)
+            .putBoolean(KEY_JOINED_SESSION_ACTIVE, true)
+            .putString(KEY_JOINED_SESSION_NAME, data.sessionName.ifBlank { "Phiên kiểm chung" })
+            .putString(KEY_JOINED_SESSION_OWNER, data.ownerName)
+            .apply()
+
+        FirebaseSyncClient.saveChannelId(context, data.channelId)
+        if (data.apkRepo.contains("/")) {
+            AppUpdater.saveGithubRepo(context, data.apkRepo)
+        }
+    }
+
+    fun leaveJoinedSession(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val personalChannel = prefs.getString(KEY_PERSONAL_CHANNEL, "").orEmpty().trim()
+        val personalRepo = prefs.getString(KEY_PERSONAL_REPO, "").orEmpty().trim()
+        val editor = prefs.edit()
+            .putBoolean(KEY_JOINED_SESSION_ACTIVE, false)
+            .remove(KEY_JOINED_SESSION_NAME)
+            .remove(KEY_JOINED_SESSION_OWNER)
+            .remove(KEY_PERSONAL_CHANNEL)
+            .remove(KEY_PERSONAL_REPO)
+
+        return if (isValidChannelId(personalChannel)) {
+            editor.apply()
+            FirebaseSyncClient.saveChannelId(context, personalChannel)
+            if (personalRepo.contains("/")) {
+                AppUpdater.saveGithubRepo(context, personalRepo)
+            }
+            true
+        } else {
+            editor
+                .putBoolean(KEY_LOGGED_IN, false)
+                .remove(KEY_ACCOUNT_LABEL)
+                .remove(KEY_AUTH_PROVIDER)
+                .apply()
+            FirebaseSyncClient.saveChannelId(context, "")
+            false
+        }
+    }
+
+    fun isInJoinedSession(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_JOINED_SESSION_ACTIVE, false) &&
+            isValidChannelId(FirebaseSyncClient.getChannelId(context))
+    }
+
+    fun getJoinedSessionName(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_JOINED_SESSION_NAME, "").orEmpty().trim().ifBlank { "Phiên kiểm chung" }
+    }
+
+    fun getJoinedSessionOwner(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_JOINED_SESSION_OWNER, "").orEmpty().trim()
     }
 
     fun getAuthProvider(context: Context): String {
@@ -147,8 +260,13 @@ object QrAuthHelper {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_LOGGED_IN, false)
+            .putBoolean(KEY_JOINED_SESSION_ACTIVE, false)
             .remove(KEY_ACCOUNT_LABEL)
             .remove(KEY_AUTH_PROVIDER)
+            .remove(KEY_JOINED_SESSION_NAME)
+            .remove(KEY_JOINED_SESSION_OWNER)
+            .remove(KEY_PERSONAL_CHANNEL)
+            .remove(KEY_PERSONAL_REPO)
             .apply()
         FirebaseSyncClient.saveChannelId(context, "")
     }
