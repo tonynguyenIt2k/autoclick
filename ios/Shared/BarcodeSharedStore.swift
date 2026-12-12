@@ -101,7 +101,7 @@ final class BarcodeSharedStore {
     static let defaultChannelId = ""
     static let defaultGithubRepo = "tonynguyenit2k/autoclick"
     static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
-    static let currentVersionName = "1.10.10"
+    static let currentVersionName = "1.10.11"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"

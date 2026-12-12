@@ -1033,8 +1033,7 @@ object FirebaseSyncClient {
         val safeTotal = totalSteps.coerceIn(0, 100000)
         val sessionId = "chk_${System.currentTimeMillis().toString(36)}_${randomSessionSuffix(16)}"
         val allowedEmails = allowedEmailsRaw
-            .split(",", ";", " ", "
-")
+            .split(",", ";", " ", "\n")
             .map { it.trim().lowercase(Locale.US).take(120) }
             .filter { it.length >= 3 && it.contains("@") }
             .distinct()

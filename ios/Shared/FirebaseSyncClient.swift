@@ -722,7 +722,7 @@ enum FirebaseSyncClient {
     }
 
     private static func computeEndProof(ownerSecret: String, sessionId: String) -> String {
-        return sha256Hex("qrbatch-end:" + ownerSecret + ":" + sessionId)
+        return sha256Hex(ownerSecret + ":" + sessionId)
     }
 
     private static func computeEndKeyHash(ownerSecret: String, sessionId: String) -> String {
