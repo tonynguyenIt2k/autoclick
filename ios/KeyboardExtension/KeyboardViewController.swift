@@ -88,6 +88,7 @@ final class KeyboardViewController: UIInputViewController {
     private var isAutoFiring: Bool = false
     private var isSyncing: Bool = false
     private var statusMessage: String = ""
+    private var lastSyncedChannelId: String = ""
     private var autoFireWorkItem: DispatchWorkItem?
     private var heightConstraint: NSLayoutConstraint?
 
@@ -138,7 +139,13 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         globeButton.isHidden = !needsInputModeSwitchKey
+        let prevChannel = lastSyncedChannelId
         reloadFromStore()
+        let activeChannel = store.getChannelId()
+        let channelChanged = !activeChannel.isEmpty && !prevChannel.isEmpty && activeChannel != prevChannel
+        if !activeChannel.isEmpty && !queue.isEmpty {
+            lastSyncedChannelId = activeChannel
+        }
         if !isAutoFiring && store.shouldAutoResumeAutoFire() && !queue.isEmpty && cursorIndex < queue.count {
             isAutoFiring = true
             statusMessage = "Đang tự động nhập tiếp lượt \(cursorIndex + 1)/\(queue.count)..."
@@ -146,11 +153,11 @@ final class KeyboardViewController: UIInputViewController {
             scheduleNextAutoFire(delaySec: max(0.25, Double(store.getFireIntervalMs()) / 1000.0))
         } else {
             refreshUI()
-            if !queue.isEmpty && !isSyncing && hasFullAccess && !store.getChannelId().isEmpty {
+            if !queue.isEmpty && !channelChanged && !isSyncing && hasFullAccess && !activeChannel.isEmpty {
                 pullRemoteProgress(silent: true)
             }
         }
-        if queue.isEmpty && !isSyncing && hasFullAccess && !store.getChannelId().isEmpty {
+        if (queue.isEmpty || channelChanged) && !isSyncing && hasFullAccess && !activeChannel.isEmpty {
             triggerKeyboardSync(silent: true)
         }
     }
@@ -616,6 +623,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func reloadFromStore() {
+        store.pullSharedBridge()
         queue = store.loadExpandedQueue()
         cursorIndex = min(max(0, store.getCursor()), queue.count)
     }
@@ -634,14 +642,20 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
-        if store.getChannelId().isEmpty, let clip = UIPasteboard.general.string,
+        store.pullSharedBridge()
+
+        if !silent, let clip = UIPasteboard.general.string,
            let extracted = store.extractChannelId(from: clip) {
-            store.saveChannelId(extracted)
+            if extracted != store.getChannelId() {
+                store.saveChannelId(extracted)
+            }
         }
 
         let channel = store.getChannelId()
         if channel.isEmpty {
-            statusMessage = "Mở app QRBatch đăng nhập hoặc sao chép mã kênh qrb_..."
+            statusMessage = store.hasSharedBridge()
+                ? "Mở app QRBatch đăng nhập hoặc sao chép mã kênh qrb_..."
+                : "Bấm 'Chép kênh' trong app QRBatch rồi bấm 'Đồng bộ' ở trên"
             refreshUI()
             return
         }
@@ -654,6 +668,9 @@ final class KeyboardViewController: UIInputViewController {
             guard let self = self else { return }
             self.isSyncing = false
             self.reloadFromStore()
+            if res.success {
+                self.lastSyncedChannelId = channel
+            }
             self.statusMessage = res.success
                 ? "Đã đồng bộ \(res.queueCount) mã bắn (\(res.productCount) SP)"
                 : res.message
@@ -949,9 +966,10 @@ final class KeyboardViewController: UIInputViewController {
         if total == 0 {
             skuCodeLabel.text = "Chưa có danh sách mã sản phẩm"
             skuSeqLabel.text = ""
-            statusSubLabel.text = statusMessage.isEmpty
-                ? "Mở app QRBatch đồng bộ rồi bấm Đồng bộ"
-                : statusMessage
+            let emptyHint = (!store.hasSharedBridge() && store.getChannelId().isEmpty)
+                ? "Bấm 'Chép kênh' trong app rồi bấm 'Đồng bộ' ở trên"
+                : "Mở app QRBatch đồng bộ rồi bấm Đồng bộ"
+            statusSubLabel.text = statusMessage.isEmpty ? emptyHint : statusMessage
         } else if clamped >= total {
             skuCodeLabel.text = "✓ Hoàn tất \(total)/\(total) mã"
             skuSeqLabel.text = ""

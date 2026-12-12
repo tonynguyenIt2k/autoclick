@@ -66,6 +66,10 @@ final class AppViewModel: ObservableObject {
     }
 
     init() {
+        store.pullSharedBridge()
+        if !store.getChannelId().isEmpty {
+            store.pushSharedBridge()
+        }
         let loggedIn = store.isLoggedIn()
         let seenWelcome = store.hasSeenWelcome()
         let qCount = store.loadExpandedQueue().count
@@ -87,6 +91,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func refreshFromStore() {
+        store.pullSharedBridge()
         let qCount = store.loadExpandedQueue().count
         isLoggedIn = store.isLoggedIn()
         accountLabel = store.getAccountLabel()
@@ -1070,6 +1075,21 @@ struct DashboardTabView: View {
                                 .background(Color(red: 0.114, green: 0.306, blue: 0.847).opacity(0.12))
                                 .foregroundColor(Color(red: 0.114, green: 0.306, blue: 0.847))
                                 .cornerRadius(10)
+                        }
+
+                        if !BarcodeSharedStore.shared.hasSharedBridge() {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "info.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.orange)
+                                Text("Bản IPA cài lại chưa bật App Group: hãy bấm 'Chép kênh' ở trên rồi bấm 'Đồng bộ' trên bàn phím QRBatch để nạp danh sách mã.")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(10)
+                            .background(Color.orange.opacity(0.12))
+                            .cornerRadius(10)
                         }
                     }
                     .padding(16)

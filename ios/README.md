@@ -1,4 +1,4 @@
-# QRBatch Máy bắn mã vạch cho iPhone / iOS (v1.10.11)
+# QRBatch Máy bắn mã vạch cho iPhone / iOS (v1.10.12)
 
 Ứng dụng iOS đầy đủ màn hình giới thiệu, đăng nhập Google / Email / QR, phê duyệt đăng nhập Web bằng QR, kiểm tra cập nhật `.IPA` tự động và **Bàn phím bắn mã vạch Apple Style** (hỗ trợ Sáng / Tối / Theo hệ thống).
 

@@ -11,8 +11,8 @@ android {
         applicationId = "com.qrbatch.autoclick"
         minSdk = 26
         targetSdk = 34
-        versionCode = 32
-        versionName = "1.10.11"
+        versionCode = 33
+        versionName = "1.10.12"
     }
 
     signingConfigs {
