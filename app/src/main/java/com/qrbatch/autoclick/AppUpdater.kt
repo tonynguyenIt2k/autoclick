@@ -23,8 +23,8 @@ import java.util.concurrent.Executors
 
 object AppUpdater {
 
-    const val CURRENT_VERSION_NAME = "1.10.9"
-    const val CURRENT_VERSION_CODE = 30
+    const val CURRENT_VERSION_NAME = "1.10.10"
+    const val CURRENT_VERSION_CODE = 31
     const val DEFAULT_GITHUB_REPO = "tonynguyenit2k/autoclick"
 
     private const val PREFS_NAME = "qrbatch_updater_prefs"

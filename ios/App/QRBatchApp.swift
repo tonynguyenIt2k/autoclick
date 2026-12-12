@@ -141,16 +141,24 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func completeSignIn(channelId: String, accountLabel: String, provider: String, githubRepo: String = "") {
+    func completeSignIn(
+        channelId: String,
+        accountLabel: String,
+        provider: String,
+        githubRepo: String = "",
+        ownerSecret: String = ""
+    ) {
         store.saveAccount(
             channelId: channelId,
             accountLabel: accountLabel,
             provider: provider,
-            githubRepo: githubRepo
+            githubRepo: githubRepo,
+            ownerSecret: ownerSecret
         )
         refreshFromStore()
         showWelcome = false
         syncNow()
+        refreshCheckSessions()
     }
 
     func signOut() {
@@ -180,9 +188,19 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func createCheckSession(name: String, description: String, completion: @escaping (Bool, String) -> Void) {
+    func createCheckSession(
+        name: String,
+        description: String,
+        allowedEmailsRaw: String = "",
+        completion: @escaping (Bool, String) -> Void
+    ) {
         let total = store.loadExpandedQueue().count
-        FirebaseSyncClient.createCheckSession(name: name, description: description, totalSteps: total) { [weak self] ok, msg in
+        FirebaseSyncClient.createCheckSession(
+            name: name,
+            description: description,
+            totalSteps: total,
+            allowedEmailsRaw: allowedEmailsRaw
+        ) { [weak self] ok, msg in
             if ok {
                 self?.refreshCheckSessions()
             }
@@ -191,6 +209,10 @@ final class AppViewModel: ObservableObject {
     }
 
     func endCheckSession(_ session: CheckSessionItem) {
+        guard !isInJoinedSession else {
+            presentAlert(title: "Kết thúc phiên kiểm", message: "Chỉ người mở phiên mới có thể kết thúc phiên kiểm này.")
+            return
+        }
         let qCount = store.loadExpandedQueue().count
         let cursorNow = store.getCursor()
         let finalDone = max(session.completedSteps, cursorNow)
@@ -243,7 +265,9 @@ final class AppViewModel: ObservableObject {
         showWelcome = false
         isSyncing = true
         syncStatusText = "Đang tải phiên kiểm \(payload.sessionName)..."
-        FirebaseSyncClient.appendMemberToActiveSessions(memberLabel: myLabel)
+        if store.isValidCheckSessionId(payload.sessionId) {
+            FirebaseSyncClient.appendMemberToSpecificSession(sessionId: payload.sessionId, memberLabel: myLabel)
+        }
 
         FirebaseSyncClient.fetchLatest(channelId: payload.channelId) { [weak self] res in
             guard let self = self else { return }
@@ -296,7 +320,8 @@ final class AppViewModel: ObservableObject {
                     channelId: payload.channelId,
                     accountLabel: payload.accountLabel.isEmpty ? "Tài khoản Google" : payload.accountLabel,
                     provider: "google",
-                    githubRepo: payload.githubRepo
+                    githubRepo: payload.githubRepo,
+                    ownerSecret: payload.ownerSecret
                 )
             case .failure(let err):
                 let msg = err.localizedDescription
@@ -320,7 +345,8 @@ final class AppViewModel: ObservableObject {
                 channelId: payload.channelId,
                 accountLabel: payload.accountLabel,
                 provider: payload.provider,
-                githubRepo: payload.githubRepo
+                githubRepo: payload.githubRepo,
+                ownerSecret: payload.ownerSecret
             )
             return
         }
@@ -348,7 +374,8 @@ final class AppViewModel: ObservableObject {
                 channelId: payload.channelId,
                 accountLabel: payload.accountLabel,
                 provider: payload.provider,
-                githubRepo: payload.githubRepo
+                githubRepo: payload.githubRepo,
+                ownerSecret: payload.ownerSecret
             )
             return nil
         }
@@ -841,7 +868,8 @@ struct AuthGateView: View {
                     channelId: res.channelId,
                     accountLabel: res.email,
                     provider: "password",
-                    githubRepo: res.apkRepo
+                    githubRepo: res.apkRepo,
+                    ownerSecret: res.ownerSecret
                 )
             } else {
                 errorMessage = res.message
@@ -1310,16 +1338,18 @@ struct SessionsTabView: View {
                         }
 
                         HStack(spacing: 10) {
-                            Button {
-                                showCreateSheet = true
-                            } label: {
-                                Label("Tạo phiên kiểm", systemImage: "plus.circle.fill")
-                                    .font(.subheadline.bold())
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 11)
-                                    .background(Color(red: 0.114, green: 0.306, blue: 0.847))
-                                    .foregroundColor(.white)
-                                    .cornerRadius(12)
+                            if !model.isInJoinedSession {
+                                Button {
+                                    showCreateSheet = true
+                                } label: {
+                                    Label("Tạo phiên kiểm", systemImage: "plus.circle.fill")
+                                        .font(.subheadline.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
+                                        .background(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                        .foregroundColor(.white)
+                                        .cornerRadius(12)
+                                }
                             }
 
                             Button {
@@ -1334,6 +1364,15 @@ struct SessionsTabView: View {
                                     .cornerRadius(12)
                             }
                         }
+
+                        Label(
+                            model.isInJoinedSession
+                                ? "Thành viên được thêm · Chỉ xem phiên được mời và chỉ người mở mới kết thúc được."
+                                : "Riêng tư · Chỉ bạn và thành viên được thêm vào phiên mới nhìn thấy.",
+                            systemImage: "lock.fill"
+                        )
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                     }
                     .padding(16)
                     .background(Color(UIColor.secondarySystemBackground))
@@ -1472,7 +1511,7 @@ struct SessionsTabView: View {
                                     }
                                 }
 
-                                if isActive {
+                                if isActive && !model.isInJoinedSession {
                                     HStack(spacing: 8) {
                                         Button {
                                             qrInviteSession = session
@@ -1499,6 +1538,11 @@ struct SessionsTabView: View {
                                         }
                                     }
                                     .padding(.top, 2)
+                                } else if isActive && model.isInJoinedSession {
+                                    Label("Thành viên được thêm · Chỉ người mở mới có thể kết thúc phiên này.", systemImage: "lock.fill")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .padding(.top, 2)
                                 }
                             }
                             .padding(16)
@@ -1538,6 +1582,7 @@ struct SessionsTabView: View {
             .sheet(item: $qrInviteSession) { sess in
                 SessionInviteQrSheet(
                     channelId: model.channelId,
+                    sessionId: sess.id,
                     sessionName: sess.name,
                     ownerName: model.accountLabel.isEmpty ? sess.createdByLabel : model.accountLabel
                 )
@@ -1572,15 +1617,23 @@ struct CreateCheckSessionSheet: View {
 
     @State private var nameText: String = ""
     @State private var descText: String = ""
+    @State private var allowedEmailsText: String = ""
     @State private var isSubmitting: Bool = false
     @State private var errorMsg: String? = nil
 
     var body: some View {
         NavigationView {
             Form {
-                Section(header: Text("Thông tin phiên kiểm")) {
+                Section(
+                    header: Text("Thông tin phiên kiểm"),
+                    footer: Text("Chỉ bạn (người mở) và thành viên được thêm hoặc quét QR phiên này mới thấy phiên. Chỉ người mở mới có quyền kết thúc phiên.")
+                ) {
                     TextField("Tên phiên kiểm (bắt buộc)", text: $nameText)
                     TextField("Mô tả (không bắt buộc)", text: $descText)
+                    TextField("Email thành viên được xem (cách nhau dấu phẩy)", text: $allowedEmailsText)
+                        .keyboardType(.emailAddress)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
                 }
 
                 if let err = errorMsg {
@@ -1600,7 +1653,11 @@ struct CreateCheckSessionSheet: View {
                         }
                         errorMsg = nil
                         isSubmitting = true
-                        model.createCheckSession(name: cleanName, description: descText) { ok, msg in
+                        model.createCheckSession(
+                            name: cleanName,
+                            description: descText,
+                            allowedEmailsRaw: allowedEmailsText
+                        ) { ok, msg in
                             isSubmitting = false
                             if ok {
                                 onCreated()
@@ -1636,6 +1693,7 @@ struct CreateCheckSessionSheet: View {
 
 struct SessionInviteQrSheet: View {
     let channelId: String
+    let sessionId: String
     let sessionName: String
     let ownerName: String
     @Environment(\.dismiss) private var dismiss
@@ -1644,12 +1702,16 @@ struct SessionInviteQrSheet: View {
         var comps = URLComponents()
         comps.scheme = "qrbatch"
         comps.host = "join"
-        comps.queryItems = [
+        var items: [URLQueryItem] = [
             URLQueryItem(name: "c", value: channelId),
             URLQueryItem(name: "s", value: String(sessionName.prefix(60))),
             URLQueryItem(name: "o", value: String(ownerName.prefix(60)))
         ]
-        return comps.string ?? ("qrbatch://join?c=" + channelId)
+        if BarcodeSharedStore.shared.isValidCheckSessionId(sessionId) {
+            items.append(URLQueryItem(name: "sid", value: sessionId))
+        }
+        comps.queryItems = items
+        return comps.string ?? ("qrbatch://join?c=" + channelId + "&sid=" + sessionId)
     }
 
     private func generateQrImage(from text: String) -> UIImage? {
@@ -1683,7 +1745,7 @@ struct SessionInviteQrSheet: View {
                         .shadow(radius: 3)
                 }
 
-                Text("Thành viên khác mở app QRBatch (iPhone / Android), chọn Quét QR và quét mã này để vào kiểm chung.")
+                Text("Thành viên quét mã này chỉ nhìn thấy đúng phiên kiểm này để kiểm chung. Chỉ người mở phiên mới có quyền kết thúc phiên.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)

@@ -19,10 +19,12 @@ struct QrAccountPayload: Equatable {
     let githubRepo: String
     let accountLabel: String
     let provider: String
+    let ownerSecret: String
 }
 
 struct SessionJoinPayload: Equatable {
     let channelId: String
+    let sessionId: String
     let sessionName: String
     let ownerName: String
     let githubRepo: String
@@ -99,7 +101,7 @@ final class BarcodeSharedStore {
     static let defaultChannelId = ""
     static let defaultGithubRepo = "tonynguyenit2k/autoclick"
     static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
-    static let currentVersionName = "1.10.9"
+    static let currentVersionName = "1.10.10"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"
@@ -121,11 +123,13 @@ final class BarcodeSharedStore {
     private let keyAuthProvider = "qrbatch_auth_provider"
     private let keyGithubRepo = "qrbatch_github_repo"
     private let keyHasSeenWelcome = "qrbatch_has_seen_welcome"
+    private let keyOwnerSecret = "qrbatch_owner_secret"
 
     // Joined shared check session keys
     private let keyPersonalChannelId = "qrbatch_personal_channel_id"
     private let keyPersonalGithubRepo = "qrbatch_personal_github_repo"
     private let keyJoinedSessionActive = "qrbatch_joined_session_active"
+    private let keyJoinedSessionId = "qrbatch_joined_session_id"
     private let keyJoinedSessionName = "qrbatch_joined_session_name"
     private let keyJoinedSessionOwner = "qrbatch_joined_session_owner"
 
@@ -177,6 +181,47 @@ final class BarcodeSharedStore {
         return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
+    func isValidOwnerSecret(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("own_"), trimmed.count >= 28, trimmed.count <= 64 else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    func isValidCheckSessionId(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("chk_"), trimmed.count >= 22, trimmed.count <= 52 else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return trimmed.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    func generateOwnerSecret() -> String {
+        let chars = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        var out = "own_"
+        for _ in 0..<32 {
+            out.append(chars[Int.random(in: 0..<chars.count)])
+        }
+        return out
+    }
+
+    func getOwnerSecret() -> String {
+        let saved = (readString(keyOwnerSecret) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return isValidOwnerSecret(saved) ? saved : ""
+    }
+
+    func getOrCreateOwnerSecret() -> String {
+        let existing = getOwnerSecret()
+        if isValidOwnerSecret(existing) { return existing }
+        let fresh = generateOwnerSecret()
+        writeToAll { $0.set(fresh, forKey: keyOwnerSecret) }
+        return fresh
+    }
+
+    func getJoinedSessionId() -> String {
+        let saved = (readString(keyJoinedSessionId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return isValidCheckSessionId(saved) ? saved : ""
+    }
+
     func parseSessionJoinPayload(from raw: String) -> SessionJoinPayload? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.lowercased().hasPrefix("qrbatch://join") else { return nil }
@@ -190,11 +235,13 @@ final class BarcodeSharedStore {
             }
         }
         guard let ch = foundChannel else { return nil }
+        let rawSid = items.first(where: { $0.name == "sid" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sid = isValidCheckSessionId(rawSid) ? rawSid : ""
         let rawName = items.first(where: { $0.name == "s" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sessionName = rawName.isEmpty ? "Phiên kiểm chung" : String(rawName.prefix(60))
         let ownerName = String((items.first(where: { $0.name == "o" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").prefix(60))
         let repo = items.first(where: { $0.name == "r" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return SessionJoinPayload(channelId: ch, sessionName: sessionName, ownerName: ownerName, githubRepo: repo)
+        return SessionJoinPayload(channelId: ch, sessionId: sid, sessionName: sessionName, ownerName: ownerName, githubRepo: repo)
     }
 
     func parseWebLoginSessionId(from raw: String) -> String? {
@@ -219,7 +266,7 @@ final class BarcodeSharedStore {
         guard !trimmed.isEmpty else { return nil }
 
         if isValidChannelId(trimmed) {
-            return QrAccountPayload(channelId: trimmed, githubRepo: "", accountLabel: "", provider: "qr")
+            return QrAccountPayload(channelId: trimmed, githubRepo: "", accountLabel: "", provider: "qr", ownerSecret: "")
         }
 
         if let comps = URLComponents(string: trimmed), let items = comps.queryItems {
@@ -236,7 +283,9 @@ final class BarcodeSharedStore {
                 let label = items.first(where: { $0.name == "n" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let rawProv = (items.first(where: { $0.name == "provider" })?.value ?? "qr").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let prov = (rawProv == "google") ? "google" : "qr"
-                return QrAccountPayload(channelId: ch, githubRepo: repo, accountLabel: String(label.prefix(80)), provider: prov)
+                let rawKey = (items.first(where: { $0.name == "k" })?.value ?? items.first(where: { $0.name == "ownerSecret" })?.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let secret = isValidOwnerSecret(rawKey) ? rawKey : ""
+                return QrAccountPayload(channelId: ch, githubRepo: repo, accountLabel: String(label.prefix(80)), provider: prov, ownerSecret: secret)
             }
         }
 
@@ -254,14 +303,16 @@ final class BarcodeSharedStore {
                 let label = ((obj["n"] as? String) ?? (obj["accountLabel"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawProv = ((obj["provider"] as? String) ?? "qr").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 let prov = (rawProv == "google") ? "google" : "qr"
-                return QrAccountPayload(channelId: ch, githubRepo: repo, accountLabel: String(label.prefix(80)), provider: prov)
+                let rawKey = ((obj["k"] as? String) ?? (obj["ownerSecret"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let secret = isValidOwnerSecret(rawKey) ? rawKey : ""
+                return QrAccountPayload(channelId: ch, githubRepo: repo, accountLabel: String(label.prefix(80)), provider: prov, ownerSecret: secret)
             }
         }
 
         if let range = trimmed.range(of: "qrb_[A-Za-z0-9_-]{12,60}", options: .regularExpression) {
             let match = String(trimmed[range])
             if isValidChannelId(match) {
-                return QrAccountPayload(channelId: match, githubRepo: "", accountLabel: "", provider: "qr")
+                return QrAccountPayload(channelId: match, githubRepo: "", accountLabel: "", provider: "qr", ownerSecret: "")
             }
         }
         return nil
@@ -295,10 +346,17 @@ final class BarcodeSharedStore {
         }
     }
 
-    func saveAccount(channelId: String, accountLabel: String, provider: String, githubRepo: String = "") {
+    func saveAccount(
+        channelId: String,
+        accountLabel: String,
+        provider: String,
+        githubRepo: String = "",
+        ownerSecret: String = ""
+    ) {
         let cleanCh = channelId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidChannelId(cleanCh) else { return }
-        if getChannelId() != cleanCh {
+        let previousCh = getChannelId().trimmingCharacters(in: .whitespacesAndNewlines)
+        if previousCh != cleanCh {
             clearSyncedQueue()
         }
         let cleanLabel = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -310,6 +368,7 @@ final class BarcodeSharedStore {
         default: normalizedProv = "qr"
         }
         let cleanRepo = githubRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSecret = ownerSecret.trimmingCharacters(in: .whitespacesAndNewlines)
 
         writeToAll { store in
             store.set(cleanCh, forKey: keyChannelId)
@@ -318,10 +377,16 @@ final class BarcodeSharedStore {
             store.set(normalizedProv, forKey: keyAuthProvider)
             store.set(true, forKey: keyHasSeenWelcome)
             store.set(false, forKey: keyJoinedSessionActive)
+            store.removeObject(forKey: keyJoinedSessionId)
             store.removeObject(forKey: keyJoinedSessionName)
             store.removeObject(forKey: keyJoinedSessionOwner)
             store.removeObject(forKey: keyPersonalChannelId)
             store.removeObject(forKey: keyPersonalGithubRepo)
+            if isValidOwnerSecret(cleanSecret) {
+                store.set(cleanSecret, forKey: keyOwnerSecret)
+            } else if previousCh != cleanCh {
+                store.removeObject(forKey: keyOwnerSecret)
+            }
             if cleanRepo.contains("/") {
                 store.set(cleanRepo, forKey: keyGithubRepo)
             }
@@ -339,6 +404,7 @@ final class BarcodeSharedStore {
         let currentRepo = getGithubRepo()
         let existingLabel = readString(keyAccountLabel) ?? ""
         let cleanRepo = payload.githubRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSid = payload.sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
 
         writeToAll { store in
             if !alreadyJoined && isValidChannelId(currentChannel) && currentChannel != cleanCh {
@@ -353,6 +419,11 @@ final class BarcodeSharedStore {
             store.set(true, forKey: keyLoggedIn)
             store.set(true, forKey: keyHasSeenWelcome)
             store.set(true, forKey: keyJoinedSessionActive)
+            if isValidCheckSessionId(cleanSid) {
+                store.set(cleanSid, forKey: keyJoinedSessionId)
+            } else {
+                store.removeObject(forKey: keyJoinedSessionId)
+            }
             store.set(payload.sessionName.isEmpty ? "Phiên kiểm chung" : payload.sessionName, forKey: keyJoinedSessionName)
             store.set(payload.ownerName, forKey: keyJoinedSessionOwner)
             if cleanRepo.contains("/") {
@@ -373,6 +444,7 @@ final class BarcodeSharedStore {
                     store.set(personalRepo, forKey: keyGithubRepo)
                 }
                 store.set(false, forKey: keyJoinedSessionActive)
+                store.removeObject(forKey: keyJoinedSessionId)
                 store.removeObject(forKey: keyJoinedSessionName)
                 store.removeObject(forKey: keyJoinedSessionOwner)
                 store.removeObject(forKey: keyPersonalChannelId)
@@ -406,6 +478,8 @@ final class BarcodeSharedStore {
             store.removeObject(forKey: keyAccountLabel)
             store.removeObject(forKey: keyAuthProvider)
             store.removeObject(forKey: keyChannelId)
+            store.removeObject(forKey: keyOwnerSecret)
+            store.removeObject(forKey: keyJoinedSessionId)
             store.removeObject(forKey: keyJoinedSessionName)
             store.removeObject(forKey: keyJoinedSessionOwner)
             store.removeObject(forKey: keyPersonalChannelId)

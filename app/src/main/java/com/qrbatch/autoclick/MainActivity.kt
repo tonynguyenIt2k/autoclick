@@ -190,6 +190,7 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 1 (Check Sessions) Views
     private lateinit var sessionsSummaryBadge: TextView
+    private lateinit var sessionsCreateBtn: TextView
     private lateinit var sessionsListContainer: LinearLayout
     private lateinit var sessionsFilterAllBtn: TextView
     private lateinit var sessionsFilterActiveBtn: TextView
@@ -1792,7 +1793,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(12f) }
         }
-        val createBtn = TextView(this).apply {
+        sessionsCreateBtn = TextView(this).apply {
             text = "+ Tạo phiên kiểm"
             textSize = 13.5f
             typeface = Typeface.DEFAULT_BOLD
@@ -1820,7 +1821,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { launchQrLoginScanner("Quét mã QR để tham gia phiên kiểm") }
         }
-        actionsRow.addView(createBtn)
+        actionsRow.addView(sessionsCreateBtn)
         actionsRow.addView(scanJoinBtn)
         headerCard.addView(actionsRow)
 
@@ -1942,6 +1943,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCheckSessionsList() {
         sessionsListContainer.removeAllViews()
+        val isJoinedMember = QrAuthHelper.isInJoinedSession(this)
+        if (::sessionsCreateBtn.isInitialized) {
+            sessionsCreateBtn.visibility = if (isJoinedMember) View.GONE else View.VISIBLE
+        }
 
         if (isLoadingSessions && cachedCheckSessions.isEmpty()) {
             val loadingCard = makeCardContainer()
@@ -1976,7 +1981,11 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
             })
             emptyCard.addView(TextView(this).apply {
-                text = "Nhấn '+ Tạo phiên kiểm' ở trên để đặt tên phiên, thêm mô tả và theo dõi thành viên tham gia."
+                text = if (isJoinedMember) {
+                    "Bạn chỉ nhìn thấy phiên kiểm mà người mở đã mời bạn tham gia."
+                } else {
+                    "Chỉ người mở và thành viên được thêm mới nhìn thấy phiên kiểm. Nhấn '+ Tạo phiên kiểm' để mở phiên mới."
+                }
                 textSize = 12.5f
                 setTextColor(Color.parseColor(colInkMuted))
                 gravity = Gravity.CENTER
@@ -1991,6 +2000,7 @@ class MainActivity : AppCompatActivity() {
 
         for (session in filtered) {
             val isActive = session.status == "active"
+            val canManageSession = !isJoinedMember
             val card = makeCardContainer().apply {
                 if (isActive) {
                     background = makeRoundedBg(colSurfaceCard, 16f, colPrimary, 1.4f)
@@ -2051,7 +2061,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "Web"
             }
             val metaParts = mutableListOf<String>()
-            metaParts.add("Tạo bởi: ${session.createdByLabel} ($srcName)")
+            metaParts.add(if (canManageSession) "Bạn là người mở ($srcName)" else "Người mở: ${session.createdByLabel} ($srcName)")
             if (createdShort.isNotEmpty()) metaParts.add(createdShort)
             if (!isActive && endedShort.isNotEmpty()) metaParts.add("Kết thúc: $endedShort")
             if (session.totalSteps > 0) metaParts.add("Tiến độ: ${session.completedSteps}/${session.totalSteps}")
@@ -2109,46 +2119,58 @@ class MainActivity : AppCompatActivity() {
                 rowCharLen += member.length + 4
             }
 
-            // Active Session Actions: QR Invite & End Session
+            // Active Session Actions: ONLY Opener can invite via QR or end session
             if (isActive) {
-                val btnRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(8f) }
-                }
-                val qrInviteBtn = TextView(this).apply {
-                    text = "QR mời kiểm"
-                    textSize = 12.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.parseColor(colPrimary))
-                    gravity = Gravity.CENTER
-                    background = makeRoundedBg(colSurfaceLow, 10f, colOutline)
-                    setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
-                    isClickable = true
-                    isFocusable = true
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        rightMargin = dp(8f)
+                if (canManageSession) {
+                    val btnRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(8f) }
                     }
-                    setOnClickListener { showSessionInviteQrDialog(session) }
+                    val qrInviteBtn = TextView(this).apply {
+                        text = "QR mời kiểm"
+                        textSize = 12.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.parseColor(colPrimary))
+                        gravity = Gravity.CENTER
+                        background = makeRoundedBg(colSurfaceLow, 10f, colOutline)
+                        setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
+                        isClickable = true
+                        isFocusable = true
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            rightMargin = dp(8f)
+                        }
+                        setOnClickListener { showSessionInviteQrDialog(session) }
+                    }
+                    val endBtn = TextView(this).apply {
+                        text = "Kết thúc phiên"
+                        textSize = 12.5f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Color.parseColor(colEmeraldText))
+                        gravity = Gravity.CENTER
+                        background = makeRoundedBg(colEmeraldBg, 10f, colEmeraldBorder)
+                        setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
+                        isClickable = true
+                        isFocusable = true
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                        setOnClickListener { confirmEndCheckSession(session) }
+                    }
+                    btnRow.addView(qrInviteBtn)
+                    btnRow.addView(endBtn)
+                    card.addView(btnRow)
+                } else {
+                    card.addView(TextView(this).apply {
+                        text = "Thành viên được thêm · Chỉ người mở mới có thể kết thúc phiên này."
+                        textSize = 11.5f
+                        setTextColor(Color.parseColor(colInkMuted))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(8f) }
+                    })
                 }
-                val endBtn = TextView(this).apply {
-                    text = "Kết thúc phiên"
-                    textSize = 12.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.parseColor(colEmeraldText))
-                    gravity = Gravity.CENTER
-                    background = makeRoundedBg(colEmeraldBg, 10f, colEmeraldBorder)
-                    setPadding(dp(10f), dp(9f), dp(10f), dp(9f))
-                    isClickable = true
-                    isFocusable = true
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    setOnClickListener { confirmEndCheckSession(session) }
-                }
-                btnRow.addView(qrInviteBtn)
-                btnRow.addView(endBtn)
-                card.addView(btnRow)
             }
 
             sessionsListContainer.addView(card)
@@ -2158,6 +2180,10 @@ class MainActivity : AppCompatActivity() {
     private fun showCreateCheckSessionDialog() {
         if (!QrAuthHelper.isLoggedIn(this)) {
             Toast.makeText(this, "Vui lòng đăng nhập tài khoản trước khi tạo phiên kiểm.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (QrAuthHelper.isInJoinedSession(this)) {
+            Toast.makeText(this, "Hãy rời phiên chung trước khi tạo phiên kiểm riêng của bạn.", Toast.LENGTH_SHORT).show()
             return
         }
         val box = LinearLayout(this).apply {
@@ -2193,12 +2219,29 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4f); bottomMargin = dp(12f) }
+        }
+        val emailsLabel = TextView(this).apply {
+            text = "Email thành viên được xem (tùy chọn)"
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(colInk))
+        }
+        val emailsInput = EditText(this).apply {
+            hint = "email1@gmail.com, email2@gmail.com"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setSingleLine(true)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4f) }
         }
         box.addView(nameLabel)
         box.addView(nameInput)
         box.addView(descLabel)
         box.addView(descInput)
+        box.addView(emailsLabel)
+        box.addView(emailsInput)
 
         AlertDialog.Builder(this)
             .setTitle("Tạo phiên kiểm mới")
@@ -2207,6 +2250,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Tạo phiên") { _, _ ->
                 val cleanName = nameInput.text.toString().trim()
                 val cleanDesc = descInput.text.toString().trim()
+                val rawEmails = emailsInput.text.toString().trim()
                 if (cleanName.isEmpty()) {
                     Toast.makeText(this, "Vui lòng nhập tên phiên kiểm.", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
@@ -2217,7 +2261,8 @@ class MainActivity : AppCompatActivity() {
                     context = this,
                     name = cleanName,
                     description = cleanDesc,
-                    totalSteps = queueSize
+                    totalSteps = queueSize,
+                    allowedEmailsRaw = rawEmails
                 ) { ok, msg ->
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     if (ok) {
@@ -2230,6 +2275,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSessionInviteQrDialog(session: FirebaseSyncClient.CheckSessionItem) {
+        if (QrAuthHelper.isInJoinedSession(this)) return
         val ch = FirebaseSyncClient.getChannelId(this).trim()
         if (!QrAuthHelper.isValidChannelId(ch)) return
         val owner = QrAuthHelper.getAccountLabel(this).trim().ifBlank { session.createdByLabel }
@@ -2237,6 +2283,7 @@ class MainActivity : AppCompatActivity() {
             .scheme("qrbatch")
             .authority("join")
             .appendQueryParameter("c", ch)
+            .appendQueryParameter("sid", session.id)
             .appendQueryParameter("s", session.name.take(60))
             .appendQueryParameter("o", owner.take(60))
             .build()
@@ -2258,7 +2305,7 @@ class MainActivity : AppCompatActivity() {
             container.addView(qrView)
         }
         container.addView(TextView(this).apply {
-            text = "Người khác mở app QRBatch (Android / iPhone) và quét mã QR này để vào kiểm chung phiên '${session.name}'."
+            text = "Thành viên quét mã QR này sẽ chỉ thấy đúng phiên '${session.name}' và không thể kết thúc phiên thay bạn."
             textSize = 12.5f
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor(colInkMuted))
@@ -2276,6 +2323,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmEndCheckSession(session: FirebaseSyncClient.CheckSessionItem) {
+        if (QrAuthHelper.isInJoinedSession(this)) {
+            Toast.makeText(this, "Chỉ người mở phiên mới có thể kết thúc phiên này.", Toast.LENGTH_SHORT).show()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("Kết thúc phiên kiểm?")
             .setMessage("Chuyển phiên '${session.name}' sang trạng thái Đã kết thúc?")
@@ -2585,7 +2636,9 @@ class MainActivity : AppCompatActivity() {
         refreshQrAccountUi()
         dismissWelcomeScreen()
         updateAccessGates()
-        FirebaseSyncClient.appendMemberToActiveSessions(this, myMemberLabel)
+        if (QrAuthHelper.isValidCheckSessionId(info.sessionId)) {
+            FirebaseSyncClient.appendMemberToSpecificSession(this, info.sessionId, myMemberLabel)
+        }
 
         Toast.makeText(
             this,
@@ -2984,7 +3037,8 @@ class MainActivity : AppCompatActivity() {
                             channelId = res.channelId,
                             apkRepo = res.apkRepo,
                             accountLabel = res.email.ifBlank { emailVal },
-                            provider = "password"
+                            provider = "password",
+                            ownerSecret = res.ownerSecret
                         )
                     )
                     channelInput.setText(res.channelId)

@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,6 +49,7 @@ object FirebaseSyncClient {
         val channelId: String = "",
         val apkRepo: String = "",
         val email: String = "",
+        val ownerSecret: String = "",
         val message: String = ""
     )
 
@@ -735,6 +737,51 @@ object FirebaseSyncClient {
         return fields.optJSONObject(key)?.optString("timestampValue", "").orEmpty()
     }
 
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(64)
+        for (b in digest) {
+            sb.append(String.format(Locale.US, "%02x", b.toInt() and 0xff))
+        }
+        return sb.toString()
+    }
+
+    private fun computeEndProof(ownerSecret: String, sessionId: String): String {
+        return sha256Hex("$ownerSecret:$sessionId")
+    }
+
+    private fun computeEndKeyHash(ownerSecret: String, sessionId: String): String {
+        return sha256Hex(computeEndProof(ownerSecret, sessionId))
+    }
+
+    private fun parseCheckSessionDocument(
+        docObj: JSONObject,
+        fallbackChannelId: String
+    ): CheckSessionItem? {
+        val fullName = docObj.optString("name", "")
+        val docId = fullName.substringAfterLast("/", "")
+        val fields = docObj.optJSONObject("fields") ?: return null
+        val sessionName = readString(fields, "name", "").trim()
+        if (docId.isEmpty() || sessionName.isEmpty()) return null
+        val creator = readString(fields, "createdByLabel", "Chủ phiên").ifBlank { "Chủ phiên" }
+        val rawMembers = readStringList(fields, "members")
+        return CheckSessionItem(
+            id = docId,
+            channelId = readString(fields, "channelId", fallbackChannelId),
+            name = sessionName,
+            description = readString(fields, "description", ""),
+            status = if (readString(fields, "status", "active") == "completed") "completed" else "active",
+            createdByLabel = creator,
+            createdBySource = readString(fields, "createdBySource", "web"),
+            totalSteps = readInt(fields, "totalSteps", 0).coerceAtLeast(0),
+            completedSteps = readInt(fields, "completedSteps", 0).coerceAtLeast(0),
+            members = if (rawMembers.isNotEmpty()) rawMembers else listOf(creator),
+            createdAtIso = readTimestampIso(fields, "createdAt"),
+            updatedAtIso = readTimestampIso(fields, "updatedAt"),
+            endedAtIso = readTimestampIso(fields, "endedAt")
+        )
+    }
+
     fun fetchCheckSessions(
         context: Context,
         onResult: (List<CheckSessionItem>, String?) -> Unit
@@ -745,41 +792,184 @@ object FirebaseSyncClient {
             mainHandler.post { onResult(emptyList(), "Chưa có kênh phiên kiểm.") }
             return
         }
+        val isJoined = QrAuthHelper.isInJoinedSession(appCtx)
+        val joinedSessionId = QrAuthHelper.getJoinedSessionId(appCtx)
+        val ownerSecret = QrAuthHelper.getOwnerSecret(appCtx)
+
         executor.execute {
-            val (list, err) = fetchCheckSessionsBlocking(channelId)
+            val (list, err) = if (isJoined) {
+                if (QrAuthHelper.isValidCheckSessionId(joinedSessionId)) {
+                    val (single, singleErr) = fetchSingleCheckSessionBlocking(channelId, joinedSessionId)
+                    Pair(if (single != null) listOf(single) else emptyList(), singleErr)
+                } else {
+                    Pair(emptyList(), null)
+                }
+            } else {
+                if (QrAuthHelper.isValidOwnerSecret(ownerSecret)) {
+                    fetchOpenerCheckSessionsBlocking(channelId, ownerSecret)
+                } else {
+                    Pair(emptyList(), null)
+                }
+            }
             mainHandler.post { onResult(list, err) }
         }
     }
 
-    private fun fetchCheckSessionsBlocking(channelId: String): Pair<List<CheckSessionItem>, String?> {
+    private fun fetchSingleCheckSessionBlocking(
+        channelId: String,
+        sessionId: String
+    ): Pair<CheckSessionItem?, String?> {
         var conn: HttpURLConnection? = null
         return try {
             val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
             val encodedCh = URLEncoder.encode(channelId, "UTF-8")
+            val encodedSid = URLEncoder.encode(sessionId, "UTF-8")
             val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
             val urlStr =
-                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/syncChannels/$encodedCh:runQuery?key=$encodedKey"
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/syncChannels/$encodedCh/sessions/$encodedSid?key=$encodedKey"
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            if (code == 404) {
+                return Pair(null, null)
+            }
+            val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return Pair(null, "Không thể tải phiên kiểm này (HTTP $code).")
+            }
+            val docObj = JSONObject(respText)
+            Pair(parseCheckSessionDocument(docObj, channelId), null)
+        } catch (e: Exception) {
+            Pair(null, "Không thể tải phiên kiểm: ${e.message ?: "lỗi mạng"}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
-            val queryBody = JSONObject().put(
-                "structuredQuery",
-                JSONObject().apply {
-                    put("from", JSONArray().put(JSONObject().put("collectionId", "sessions")))
-                    put(
-                        "where",
-                        JSONObject().put(
-                            "fieldFilter",
-                            JSONObject().apply {
-                                put("field", JSONObject().put("fieldPath", "channelId"))
-                                put("op", "EQUAL")
-                                put("value", JSONObject().put("stringValue", channelId))
-                            }
-                        )
-                    )
-                    put("limit", 50)
+    private fun fetchSessionRegistryIdsBlocking(ownerSecret: String): Pair<List<String>, String?> {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedSecret = URLEncoder.encode(ownerSecret, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents/sessionRegistries/$encodedSecret?key=$encodedKey"
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            if (code == 404) {
+                return Pair(emptyList(), null)
+            }
+            val respText = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                return Pair(emptyList(), "Lỗi tải danh sách phiên của bạn (HTTP $code).")
+            }
+            val fields = JSONObject(respText).optJSONObject("fields") ?: return Pair(emptyList(), null)
+            val ids = readStringList(fields, "sessionIds").filter { QrAuthHelper.isValidCheckSessionId(it) }
+            Pair(ids, null)
+        } catch (e: Exception) {
+            Pair(emptyList(), "Không thể tải danh sách phiên kiểm: ${e.message ?: "lỗi mạng"}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun syncSessionRegistryBlocking(
+        ownerSecret: String,
+        channelId: String,
+        newSessionId: String
+    ) {
+        if (!QrAuthHelper.isValidOwnerSecret(ownerSecret) || !QrAuthHelper.isValidCheckSessionId(newSessionId)) return
+        var conn: HttpURLConnection? = null
+        try {
+            val (existingIds, _) = fetchSessionRegistryIdsBlocking(ownerSecret)
+            val merged = mutableListOf(newSessionId)
+            for (id in existingIds) {
+                if (id != newSessionId && merged.size < 50) {
+                    merged.add(id)
                 }
-            )
+            }
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
+            val idValues = JSONArray()
+            for (id in merged) {
+                idValues.put(JSONObject().put("stringValue", id))
+            }
+            val fieldsObj = JSONObject().apply {
+                put("channelId", JSONObject().put("stringValue", channelId))
+                put("sessionIds", JSONObject().put("arrayValue", JSONObject().put("values", idValues)))
+            }
+            val updateObj = JSONObject().apply {
+                put("name", "projects/$PROJECT_ID/databases/$DATABASE_ID/documents/sessionRegistries/$ownerSecret")
+                put("fields", fieldsObj)
+            }
+            val writeObj = JSONObject().apply {
+                put("update", updateObj)
+                put(
+                    "updateTransforms",
+                    JSONArray().put(
+                        JSONObject().put("fieldPath", "updatedAt").put("setToServerValue", "REQUEST_TIME")
+                    )
+                )
+            }
+            val bodyBytes = JSONObject()
+                .put("writes", JSONArray().put(writeObj))
+                .toString()
+                .toByteArray(Charsets.UTF_8)
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(bodyBytes) }
+            conn.responseCode
+        } catch (_: Exception) {
+            // Non-blocking registry update
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
-            val bodyBytes = queryBody.toString().toByteArray(Charsets.UTF_8)
+    private fun fetchOpenerCheckSessionsBlocking(
+        channelId: String,
+        ownerSecret: String
+    ): Pair<List<CheckSessionItem>, String?> {
+        val (sessionIds, regErr) = fetchSessionRegistryIdsBlocking(ownerSecret)
+        if (regErr != null) {
+            return Pair(emptyList(), regErr)
+        }
+        if (sessionIds.isEmpty()) {
+            return Pair(emptyList(), null)
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            val encodedDb = URLEncoder.encode(DATABASE_ID, "UTF-8")
+            val encodedKey = URLEncoder.encode(API_KEY, "UTF-8")
+            val urlStr =
+                "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:batchGet?key=$encodedKey"
+            val docPaths = JSONArray()
+            for (sid in sessionIds.take(50)) {
+                docPaths.put("projects/$PROJECT_ID/databases/$DATABASE_ID/documents/syncChannels/$channelId/sessions/$sid")
+            }
+            val bodyBytes = JSONObject()
+                .put("documents", docPaths)
+                .toString()
+                .toByteArray(Charsets.UTF_8)
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 5000
@@ -795,35 +985,12 @@ object FirebaseSyncClient {
             if (code !in 200..299) {
                 return Pair(emptyList(), "Lỗi tải phiên kiểm (HTTP $code).")
             }
-
             val rows = JSONArray(respText)
             val parsed = mutableListOf<CheckSessionItem>()
             for (i in 0 until rows.length()) {
-                val docObj = rows.optJSONObject(i)?.optJSONObject("document") ?: continue
-                val fullName = docObj.optString("name", "")
-                val docId = fullName.substringAfterLast("/", "")
-                val fields = docObj.optJSONObject("fields") ?: continue
-                val sessionName = readString(fields, "name", "").trim()
-                if (docId.isEmpty() || sessionName.isEmpty()) continue
-                val creator = readString(fields, "createdByLabel", "Chủ phiên").ifBlank { "Chủ phiên" }
-                val rawMembers = readStringList(fields, "members")
-                parsed.add(
-                    CheckSessionItem(
-                        id = docId,
-                        channelId = readString(fields, "channelId", channelId),
-                        name = sessionName,
-                        description = readString(fields, "description", ""),
-                        status = if (readString(fields, "status", "active") == "completed") "completed" else "active",
-                        createdByLabel = creator,
-                        createdBySource = readString(fields, "createdBySource", "web"),
-                        totalSteps = readInt(fields, "totalSteps", 0).coerceAtLeast(0),
-                        completedSteps = readInt(fields, "completedSteps", 0).coerceAtLeast(0),
-                        members = if (rawMembers.isNotEmpty()) rawMembers else listOf(creator),
-                        createdAtIso = readTimestampIso(fields, "createdAt"),
-                        updatedAtIso = readTimestampIso(fields, "updatedAt"),
-                        endedAtIso = readTimestampIso(fields, "endedAt")
-                    )
-                )
+                val docObj = rows.optJSONObject(i)?.optJSONObject("found") ?: continue
+                val item = parseCheckSessionDocument(docObj, channelId)
+                if (item != null) parsed.add(item)
             }
             parsed.sortWith(
                 compareBy<CheckSessionItem> { if (it.status == "active") 0 else 1 }
@@ -842,9 +1009,14 @@ object FirebaseSyncClient {
         name: String,
         description: String,
         totalSteps: Int,
+        allowedEmailsRaw: String = "",
         onResult: (Boolean, String) -> Unit
     ) {
         val appCtx = context.applicationContext
+        if (QrAuthHelper.isInJoinedSession(appCtx)) {
+            mainHandler.post { onResult(false, "Hãy rời phiên chung để tạo phiên mới trên tài khoản của bạn.") }
+            return
+        }
         val channelId = getChannelId(appCtx).trim()
         val cleanName = name.trim().take(80)
         val cleanDesc = description.trim().take(300)
@@ -857,18 +1029,31 @@ object FirebaseSyncClient {
             return
         }
         val creator = QrAuthHelper.getAccountLabel(appCtx).trim().ifBlank { "Android" }.take(80)
+        val ownerSecret = QrAuthHelper.getOrCreateOwnerSecret(appCtx)
         val safeTotal = totalSteps.coerceIn(0, 100000)
-        val sessionId = "chk_${System.currentTimeMillis().toString(36)}_${randomSessionSuffix(8)}"
+        val sessionId = "chk_${System.currentTimeMillis().toString(36)}_${randomSessionSuffix(16)}"
+        val allowedEmails = allowedEmailsRaw
+            .split(",", ";", " ", "
+")
+            .map { it.trim().lowercase(Locale.US).take(120) }
+            .filter { it.length >= 3 && it.contains("@") }
+            .distinct()
+            .take(30)
 
         executor.execute {
             val (ok, msg) = createCheckSessionBlocking(
                 channelId = channelId,
                 sessionId = sessionId,
+                ownerSecret = ownerSecret,
                 name = cleanName,
                 description = cleanDesc,
                 creator = creator,
-                totalSteps = safeTotal
+                totalSteps = safeTotal,
+                allowedEmails = allowedEmails
             )
+            if (ok) {
+                syncSessionRegistryBlocking(ownerSecret, channelId, sessionId)
+            }
             mainHandler.post { onResult(ok, msg) }
         }
     }
@@ -876,10 +1061,12 @@ object FirebaseSyncClient {
     private fun createCheckSessionBlocking(
         channelId: String,
         sessionId: String,
+        ownerSecret: String,
         name: String,
         description: String,
         creator: String,
-        totalSteps: Int
+        totalSteps: Int,
+        allowedEmails: List<String>
     ): Pair<Boolean, String> {
         var conn: HttpURLConnection? = null
         return try {
@@ -889,6 +1076,18 @@ object FirebaseSyncClient {
                 "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
 
             val memberValues = JSONArray().put(JSONObject().put("stringValue", creator))
+            for (em in allowedEmails) {
+                val shortLabel = em.substringBefore("@").ifBlank { em }.take(80)
+                if (!shortLabel.equals(creator, ignoreCase = true) && memberValues.length() < 30) {
+                    memberValues.put(JSONObject().put("stringValue", shortLabel))
+                }
+            }
+            val emailValues = JSONArray()
+            for (em in allowedEmails) {
+                emailValues.put(JSONObject().put("stringValue", em))
+            }
+            val endKeyHash = computeEndKeyHash(ownerSecret, sessionId)
+
             val fieldsObj = JSONObject().apply {
                 put("channelId", JSONObject().put("stringValue", channelId))
                 put("name", JSONObject().put("stringValue", name))
@@ -899,6 +1098,14 @@ object FirebaseSyncClient {
                 put("totalSteps", JSONObject().put("integerValue", totalSteps.toString()))
                 put("completedSteps", JSONObject().put("integerValue", "0"))
                 put("members", JSONObject().put("arrayValue", JSONObject().put("values", memberValues)))
+                put(
+                    "allowedEmails",
+                    JSONObject().put(
+                        "arrayValue",
+                        if (emailValues.length() > 0) JSONObject().put("values", emailValues) else JSONObject()
+                    )
+                )
+                put("endKeyHash", JSONObject().put("stringValue", endKeyHash))
             }
 
             val updateObj = JSONObject().apply {
@@ -954,15 +1161,25 @@ object FirebaseSyncClient {
         onResult: (Boolean, String) -> Unit
     ) {
         val appCtx = context.applicationContext
+        if (QrAuthHelper.isInJoinedSession(appCtx)) {
+            mainHandler.post { onResult(false, "Chỉ người mở phiên mới có quyền kết thúc phiên kiểm này.") }
+            return
+        }
         val channelId = getChannelId(appCtx).trim()
+        val ownerSecret = QrAuthHelper.getOwnerSecret(appCtx)
         if (!QrAuthHelper.isValidChannelId(channelId) || sessionId.isBlank()) {
             mainHandler.post { onResult(false, "Thiếu thông tin phiên kiểm.") }
             return
         }
+        if (!QrAuthHelper.isValidOwnerSecret(ownerSecret)) {
+            mainHandler.post { onResult(false, "Chỉ thiết bị người mở phiên mới có thể kết thúc phiên này.") }
+            return
+        }
         val safeDone = completedSteps.coerceIn(0, 100000)
         val safeTotal = totalSteps.coerceIn(0, 100000)
+        val endProof = computeEndProof(ownerSecret, sessionId)
         executor.execute {
-            val (ok, msg) = endCheckSessionBlocking(channelId, sessionId, safeDone, safeTotal)
+            val (ok, msg) = endCheckSessionBlocking(channelId, sessionId, safeDone, safeTotal, endProof)
             mainHandler.post { onResult(ok, msg) }
         }
     }
@@ -971,7 +1188,8 @@ object FirebaseSyncClient {
         channelId: String,
         sessionId: String,
         completedSteps: Int,
-        totalSteps: Int
+        totalSteps: Int,
+        endProof: String
     ): Pair<Boolean, String> {
         var conn: HttpURLConnection? = null
         return try {
@@ -984,6 +1202,7 @@ object FirebaseSyncClient {
                 put("status", JSONObject().put("stringValue", "completed"))
                 put("completedSteps", JSONObject().put("integerValue", completedSteps.toString()))
                 put("totalSteps", JSONObject().put("integerValue", totalSteps.toString()))
+                put("endProof", JSONObject().put("stringValue", endProof))
             }
 
             val updateObj = JSONObject().apply {
@@ -998,6 +1217,7 @@ object FirebaseSyncClient {
                 put("status")
                 put("completedSteps")
                 put("totalSteps")
+                put("endProof")
             }
 
             val transforms = JSONArray().apply {
@@ -1029,7 +1249,7 @@ object FirebaseSyncClient {
             if (code in 200..299) {
                 Pair(true, "Đã kết thúc phiên kiểm.")
             } else {
-                Pair(false, "Không thể kết thúc phiên kiểm (HTTP $code).")
+                Pair(false, "Chỉ người mở phiên mới có quyền kết thúc phiên này (HTTP $code).")
             }
         } catch (e: Exception) {
             Pair(false, "Lỗi kết thúc phiên: ${e.message ?: "lỗi mạng"}")
@@ -1038,20 +1258,24 @@ object FirebaseSyncClient {
         }
     }
 
-    fun appendMemberToActiveSessions(context: Context, rawLabel: String) {
+    fun appendMemberToSpecificSession(context: Context, sessionId: String, rawLabel: String) {
         val appCtx = context.applicationContext
         val channelId = getChannelId(appCtx).trim()
         val cleanLabel = rawLabel.trim().take(80)
-        if (!QrAuthHelper.isValidChannelId(channelId) || cleanLabel.isEmpty()) return
+        if (
+            !QrAuthHelper.isValidChannelId(channelId) ||
+            !QrAuthHelper.isValidCheckSessionId(sessionId) ||
+            cleanLabel.isEmpty()
+        ) {
+            return
+        }
         executor.execute {
-            val (sessions, _) = fetchCheckSessionsBlocking(channelId)
-            val activeSessions = sessions.filter { it.status == "active" }
-            for (sess in activeSessions) {
-                val alreadyIn = sess.members.any { it.equals(cleanLabel, ignoreCase = true) }
-                if (alreadyIn || sess.members.size >= 30) continue
-                val nextMembers = (sess.members + cleanLabel).take(30)
-                updateSessionMembersBlocking(channelId, sess.id, nextMembers)
-            }
+            val (sess, _) = fetchSingleCheckSessionBlocking(channelId, sessionId)
+            if (sess == null || sess.status != "active") return@execute
+            val alreadyIn = sess.members.any { it.equals(cleanLabel, ignoreCase = true) }
+            if (alreadyIn || sess.members.size >= 30) return@execute
+            val nextMembers = (sess.members + cleanLabel).take(30)
+            updateSessionMembersBlocking(channelId, sess.id, nextMembers)
         }
     }
 
@@ -1261,6 +1485,7 @@ object FirebaseSyncClient {
                 if (fields != null) {
                     val existingChannel = readString(fields, "syncChannelId", "")
                     val existingRepo = readString(fields, "apkRepo", defaultRepo)
+                    val existingOwnerSecret = readString(fields, "ownerSecret", "")
                     if (QrAuthHelper.isValidChannelId(existingChannel)) {
                         ensureSyncChannelMirrorsWorkspace(
                             uid = uid,
@@ -1274,6 +1499,7 @@ object FirebaseSyncClient {
                             channelId = existingChannel,
                             apkRepo = existingRepo,
                             email = email,
+                            ownerSecret = existingOwnerSecret,
                             message = "Đăng nhập thành công!"
                         )
                     }
@@ -1292,6 +1518,7 @@ object FirebaseSyncClient {
 
             // Brand-new account: create both /workspaces/{uid} and /syncChannels/{channelId} atomically
             val newChannelId = generateRandomChannelId()
+            val newOwnerSecret = QrAuthHelper.generateOwnerSecret()
             val safeRepo = defaultRepo.replace(Regex("[^a-zA-Z0-9_./-]"), "").take(120)
             val commitUrl =
                 "https://firestore.googleapis.com/v1/projects/$PROJECT_ID/databases/$encodedDb/documents:commit?key=$encodedKey"
@@ -1357,6 +1584,7 @@ object FirebaseSyncClient {
                 put("ownerId", JSONObject().put("stringValue", uid))
                 put("syncChannelId", JSONObject().put("stringValue", newChannelId))
                 put("apkRepo", JSONObject().put("stringValue", safeRepo))
+                put("ownerSecret", JSONObject().put("stringValue", newOwnerSecret))
                 put("items", JSONObject().put("arrayValue", JSONObject()))
                 put("runnerConfig", runnerConfigMap)
                 put("autoClickProfile", autoClickProfileMap)
@@ -1429,6 +1657,7 @@ object FirebaseSyncClient {
                     channelId = newChannelId,
                     apkRepo = safeRepo,
                     email = email,
+                    ownerSecret = newOwnerSecret,
                     message = "Khởi tạo tài khoản & đăng nhập thành công!"
                 )
             } else {
