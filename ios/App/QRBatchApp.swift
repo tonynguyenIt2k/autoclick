@@ -1028,6 +1028,12 @@ struct DashboardTabView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
 
+                        if !model.channelId.isEmpty {
+                            Text("Mã kênh: \(String(model.channelId.prefix(14)))...")
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundColor(.secondary.opacity(0.85))
+                        }
+
                         HStack(spacing: 8) {
                             Button {
                                 model.syncNow()

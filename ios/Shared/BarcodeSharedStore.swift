@@ -129,7 +129,7 @@ final class BarcodeSharedStore {
     static let defaultChannelId = ""
     static let defaultGithubRepo = "tonynguyenit2k/autoclick"
     static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
-    static let currentVersionName = "1.10.12"
+    static let currentVersionName = "1.10.13"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"
@@ -167,17 +167,33 @@ final class BarcodeSharedStore {
     private let keychainService = "com.qrbatch.keyboard.bridge"
     private let keychainAccount = "shared_state_v1"
     private let bridgeFileName = "qrbatch_shared_bridge_v1.json"
+    private let localItemsFileName = "qrbatch_local_items_v1.json"
 
     private let resolvedAppGroupId: String?
     private let resolvedContainerURL: URL?
     private let keychainAccessGroups: [String]
     private var keychainBridgeWorking: Bool = false
+    private let itemsLock = NSLock()
+    private var cachedItems: [ProductBarcodeItem]? = nil
 
     private init() {
         let entitlements = Self.parseEmbeddedProvisioningEntitlements()
         let baseBundleId = Self.resolveBaseBundleId()
 
-        // 1. Discover valid App Group container dynamically (supports re-signed / sideloaded IPAs)
+        // Discover Team ID from embedded.mobileprovision OR via Keychain default access group probe
+        var teamPrefix = ""
+        if let teamId = entitlements?["com.apple.developer.team-identifier"] as? String, !teamId.isEmpty {
+            teamPrefix = teamId + "."
+        } else if let appId = entitlements?["application-identifier"] as? String,
+                  let dotIdx = appId.firstIndex(of: ".") {
+            teamPrefix = String(appId[...dotIdx])
+        }
+        if teamPrefix.isEmpty, let probedPrefix = Self.probeKeychainTeamPrefix() {
+            teamPrefix = probedPrefix
+        }
+        let cleanTeamId = teamPrefix.hasSuffix(".") ? String(teamPrefix.dropLast()) : teamPrefix
+
+        // 1. Discover valid App Group container dynamically (supports AltStore, SideStore, ESign, Sideloadly, Xcode)
         var groupCandidates: [String] = []
         if let profileGroups = entitlements?["com.apple.security.application-groups"] as? [String] {
             for g in profileGroups where !g.isEmpty && !groupCandidates.contains(g) {
@@ -187,6 +203,12 @@ final class BarcodeSharedStore {
         let derivedGroup = "group." + baseBundleId
         if !groupCandidates.contains(derivedGroup) {
             groupCandidates.append(derivedGroup)
+        }
+        if !cleanTeamId.isEmpty {
+            let altGroup1 = "group." + baseBundleId + "." + cleanTeamId
+            let altGroup2 = Self.appGroupId + "." + cleanTeamId
+            if !groupCandidates.contains(altGroup1) { groupCandidates.append(altGroup1) }
+            if !groupCandidates.contains(altGroup2) { groupCandidates.append(altGroup2) }
         }
         if !groupCandidates.contains(Self.appGroupId) {
             groupCandidates.append(Self.appGroupId)
@@ -206,13 +228,6 @@ final class BarcodeSharedStore {
 
         // 2. Discover shared Keychain Access Groups (works on signers that strip App Groups)
         var kcCandidates: [String] = []
-        var teamPrefix = ""
-        if let teamId = entitlements?["com.apple.developer.team-identifier"] as? String, !teamId.isEmpty {
-            teamPrefix = teamId + "."
-        } else if let appId = entitlements?["application-identifier"] as? String,
-                  let dotIdx = appId.firstIndex(of: ".") {
-            teamPrefix = String(appId[...dotIdx])
-        }
         if let kcGroups = entitlements?["keychain-access-groups"] as? [String] {
             for entry in kcGroups {
                 let clean = entry.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -236,6 +251,39 @@ final class BarcodeSharedStore {
         self.keychainAccessGroups = kcCandidates
 
         pullSharedBridge()
+    }
+
+    private static func probeKeychainTeamPrefix() -> String? {
+        let probeService = "com.qrbatch.keyboard.teamprobe"
+        let probeAccount = "probe"
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: probeService,
+            kSecAttrAccount as String: probeAccount,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: CFTypeRef?
+        var status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            let addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: probeService,
+                kSecAttrAccount as String: probeAccount,
+                kSecValueData as String: Data("1".utf8),
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+                kSecReturnAttributes as String: true
+            ]
+            status = SecItemAdd(addQuery as CFDictionary, &result)
+        }
+        guard status == errSecSuccess,
+              let attrs = result as? [String: Any],
+              let accessGroup = attrs[kSecAttrAccessGroup as String] as? String,
+              let dotIdx = accessGroup.firstIndex(of: ".") else {
+            return nil
+        }
+        let prefix = String(accessGroup[...dotIdx])
+        return prefix.count >= 6 ? prefix : nil
     }
 
     private static func resolveBaseBundleId() -> String {
@@ -266,6 +314,13 @@ final class BarcodeSharedStore {
         return entitlements
     }
 
+    private func localItemsFileURL() -> URL? {
+        guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return dir.appendingPathComponent(localItemsFileName)
+    }
+
     func hasSharedContainer() -> Bool {
         return resolvedContainerURL != nil
     }
@@ -276,9 +331,9 @@ final class BarcodeSharedStore {
 
     private var stores: [UserDefaults] {
         var list: [UserDefaults] = []
-        if let activeGroup = resolvedAppGroupId, let groupDefaults = UserDefaults(suiteName: activeGroup) {
-            list.append(groupDefaults)
-        } else if let groupDefaults = UserDefaults(suiteName: Self.appGroupId) {
+        if let activeGroup = resolvedAppGroupId,
+           resolvedContainerURL != nil,
+           let groupDefaults = UserDefaults(suiteName: activeGroup) {
             list.append(groupDefaults)
         }
         list.append(UserDefaults.standard)
@@ -411,6 +466,33 @@ final class BarcodeSharedStore {
             (localItems.isEmpty && !best.itemsJson.isEmpty)
 
         guard shouldHydrate else { return }
+
+        if !best.itemsTruncated {
+            if !best.itemsJson.isEmpty,
+               let rawData = best.itemsJson.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([ProductBarcodeItem].self, from: rawData) {
+                itemsLock.lock()
+                cachedItems = decoded
+                itemsLock.unlock()
+                if let fileUrl = localItemsFileURL() {
+                    try? rawData.write(to: fileUrl, options: [.atomic])
+                }
+            } else {
+                itemsLock.lock()
+                cachedItems = []
+                itemsLock.unlock()
+                if let fileUrl = localItemsFileURL() {
+                    try? FileManager.default.removeItem(at: fileUrl)
+                }
+            }
+        } else if best.channelId != localChannel || (!best.signature.isEmpty && best.signature != localSig) {
+            itemsLock.lock()
+            cachedItems = []
+            itemsLock.unlock()
+            if let fileUrl = localItemsFileURL() {
+                try? FileManager.default.removeItem(at: fileUrl)
+            }
+        }
 
         writeToAll(syncBridge: false) { store in
             store.set(best.updatedAt, forKey: keyBridgeUpdatedAt)
@@ -716,6 +798,12 @@ final class BarcodeSharedStore {
     }
 
     func clearSyncedQueue(syncBridge: Bool = true) {
+        itemsLock.lock()
+        cachedItems = []
+        itemsLock.unlock()
+        if let url = localItemsFileURL() {
+            try? FileManager.default.removeItem(at: url)
+        }
         writeToAll(syncBridge: syncBridge) { store in
             store.removeObject(forKey: keyItemsJson)
             store.removeObject(forKey: keySignature)
@@ -946,6 +1034,13 @@ final class BarcodeSharedStore {
             return
         }
 
+        itemsLock.lock()
+        cachedItems = cleaned
+        itemsLock.unlock()
+        if let fileUrl = localItemsFileURL() {
+            try? encoded.write(to: fileUrl, options: [.atomic])
+        }
+
         let safeRow = max(1, rowStep)
         let safeQty = max(1, qtyStep)
         let safeFormat = formatMode.isEmpty ? "code_only" : formatMode
@@ -973,12 +1068,29 @@ final class BarcodeSharedStore {
     }
 
     func loadRawItems() -> [ProductBarcodeItem] {
-        guard let raw = readString(keyItemsJson),
-              let data = raw.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode([ProductBarcodeItem].self, from: data) else {
-            return []
+        if let raw = readString(keyItemsJson),
+           let data = raw.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([ProductBarcodeItem].self, from: data) {
+            itemsLock.lock()
+            cachedItems = decoded
+            itemsLock.unlock()
+            return decoded
         }
-        return decoded
+        itemsLock.lock()
+        let mem = cachedItems
+        itemsLock.unlock()
+        if let mem = mem, !mem.isEmpty {
+            return mem
+        }
+        if let fileUrl = localItemsFileURL(),
+           let data = try? Data(contentsOf: fileUrl),
+           let decoded = try? JSONDecoder().decode([ProductBarcodeItem].self, from: data) {
+            itemsLock.lock()
+            cachedItems = decoded
+            itemsLock.unlock()
+            return decoded
+        }
+        return []
     }
 
     func getProductCount() -> Int {

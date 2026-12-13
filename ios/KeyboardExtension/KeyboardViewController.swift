@@ -672,7 +672,7 @@ final class KeyboardViewController: UIInputViewController {
                 self.lastSyncedChannelId = channel
             }
             self.statusMessage = res.success
-                ? "Đã đồng bộ \(res.queueCount) mã bắn (\(res.productCount) SP)"
+                ? (res.productCount > 0 ? "Đã đồng bộ \(res.queueCount) mã bắn (\(res.productCount) SP)" : res.message)
                 : res.message
             self.refreshUI()
             if res.success {

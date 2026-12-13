@@ -85,6 +85,7 @@ enum FirebaseSyncClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
@@ -170,13 +171,17 @@ enum FirebaseSyncClient {
 
             let queueCount = store.loadExpandedQueue().count
             let prodCount = store.getProductCount()
+            let shortCh = String(channel.prefix(12))
+            let resultMsg = prodCount > 0
+                ? "Đã đồng bộ \(prodCount) sản phẩm · \(queueCount) lượt bắn"
+                : "Kênh \(shortCh)... có 0 SP — bấm 'Chép kênh' trong app rồi bấm 'Đồng bộ'"
             DispatchQueue.main.async {
                 completion(
                     FirebaseSyncResult(
                         success: true,
                         productCount: prodCount,
                         queueCount: queueCount,
-                        message: "Đã đồng bộ \(prodCount) sản phẩm · \(queueCount) lượt bắn"
+                        message: resultMsg
                     )
                 )
             }
@@ -919,29 +924,55 @@ enum FirebaseSyncClient {
                     return
                 }
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                guard (200...299).contains(code),
-                      let data = data,
-                      let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-                    DispatchQueue.main.async { completion([], "Không thể tải danh sách phiên kiểm (HTTP \(code)).") }
+                if (200...299).contains(code),
+                   let data = data,
+                   let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                    var items: [CheckSessionItem] = []
+                    for row in rows {
+                        if let docObj = row["found"] as? [String: Any],
+                           let parsed = parseCheckSessionDocument(docObj: docObj, fallbackChannelId: channelId) {
+                            items.append(parsed)
+                        }
+                    }
+                    items.sort { a, b in
+                        if a.status != b.status {
+                            return a.status == "active"
+                        }
+                        let aKey = a.updatedAtIso.isEmpty ? a.createdAtIso : a.updatedAtIso
+                        let bKey = b.updatedAtIso.isEmpty ? b.createdAtIso : b.updatedAtIso
+                        return aKey > bKey
+                    }
+                    DispatchQueue.main.async { completion(items, nil) }
                     return
                 }
 
-                var items: [CheckSessionItem] = []
-                for row in rows {
-                    if let docObj = row["found"] as? [String: Any],
-                       let parsed = parseCheckSessionDocument(docObj: docObj, fallbackChannelId: channelId) {
-                        items.append(parsed)
+                // Fallback: fetch each session individually so one missing/stale ID never fails the whole list
+                let targetIds = Array(sessionIds.prefix(50))
+                let group = DispatchGroup()
+                let collectLock = NSLock()
+                var collected: [CheckSessionItem] = []
+                for sid in targetIds {
+                    group.enter()
+                    fetchSingleCheckSession(channelId: channelId, sessionId: sid) { item, _ in
+                        if let item = item {
+                            collectLock.lock()
+                            collected.append(item)
+                            collectLock.unlock()
+                        }
+                        group.leave()
                     }
                 }
-                items.sort { a, b in
-                    if a.status != b.status {
-                        return a.status == "active"
+                group.notify(queue: .main) {
+                    collected.sort { a, b in
+                        if a.status != b.status {
+                            return a.status == "active"
+                        }
+                        let aKey = a.updatedAtIso.isEmpty ? a.createdAtIso : a.updatedAtIso
+                        let bKey = b.updatedAtIso.isEmpty ? b.createdAtIso : b.updatedAtIso
+                        return aKey > bKey
                     }
-                    let aKey = a.updatedAtIso.isEmpty ? a.createdAtIso : a.updatedAtIso
-                    let bKey = b.updatedAtIso.isEmpty ? b.createdAtIso : b.updatedAtIso
-                    return aKey > bKey
+                    completion(collected, nil)
                 }
-                DispatchQueue.main.async { completion(items, nil) }
             }.resume()
         }
     }
