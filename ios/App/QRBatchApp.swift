@@ -2057,89 +2057,162 @@ struct AccountQrTabView: View {
     }
 }
 
-// MARK: - 5. iOS Update Sheet (Direct .IPA + 1-Tap AltStore / SideStore / TrollStore)
+// MARK: - 5. iOS Update Sheet (Direct .IPA + Share Sheet + Verified 1-Tap Installer)
+private struct DownloadedIpaItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+private struct IpaActivitySheet: UIViewControllerRepresentable {
+    let fileUrl: URL
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 struct UpdateSheetView: View {
     let info: IosReleaseUpdateInfo
     let onDismiss: () -> Void
 
+    @State private var isDownloadingIpa: Bool = false
+    @State private var downloadError: String? = nil
+    @State private var downloadedIpa: DownloadedIpaItem? = nil
+
     var body: some View {
+        let oneTap = IosAppUpdater.preferredOneTapInstaller(for: info.ipaDownloadUrl)
+
         NavigationView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color(red: 0.114, green: 0.306, blue: 0.847))
-                            .frame(width: 52, height: 52)
-                        Image(systemName: "arrow.down.app.fill")
-                            .font(.title2)
-                            .foregroundColor(.white)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(red: 0.114, green: 0.306, blue: 0.847))
+                                .frame(width: 52, height: 52)
+                            Image(systemName: "arrow.down.app.fill")
+                                .font(.title2)
+                                .foregroundColor(.white)
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("QRBatch iOS \(info.tagName)")
+                                .font(.title3.bold())
+                            Text("Hiện tại: v\(BarcodeSharedStore.currentVersionName) → Mới: \(info.tagName)\(info.assetSizeBytes > 0 ? " · \(IosAppUpdater.formatBytes(info.assetSizeBytes))" : "")")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("QRBatch iOS \(info.tagName)")
-                            .font(.title3.bold())
-                        Text("Hiện tại: v\(BarcodeSharedStore.currentVersionName) → Mới: \(info.tagName)\(info.assetSizeBytes > 0 ? " · \(IosAppUpdater.formatBytes(info.assetSizeBytes))" : "")")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                    if !info.releaseNotes.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Nội dung cập nhật")
+                                .font(.caption.bold())
+                                .foregroundColor(.secondary)
+                            Text(info.releaseNotes)
+                                .font(.footnote)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(UIColor.secondarySystemBackground))
+                        .cornerRadius(12)
                     }
-                }
 
-                if !info.releaseNotes.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Nội dung cập nhật")
-                            .font(.caption.bold())
-                            .foregroundColor(.secondary)
-                        Text(info.releaseNotes)
-                            .font(.footnote)
-                            .fixedSize(horizontal: false, vertical: true)
+                    Text("Lưu ý iOS: Apple không cho ứng dụng ngoài App Store tự cài đè ngầm. Hãy tải file .IPA rồi mở bằng AltStore, SideStore, ESign, TrollStore hoặc cài qua Sideloadly trên máy tính.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let oneTap = oneTap {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                UIApplication.shared.open(oneTap.url)
+                            } label: {
+                                Label("Cập nhật 1 chạm qua \(oneTap.name)", systemImage: "bolt.fill")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 13)
+                                    .background(Color(red: 0.063, green: 0.725, blue: 0.506))
+                                    .foregroundColor(Color(red: 0.059, green: 0.09, blue: 0.165))
+                                    .cornerRadius(12)
+                            }
+
+                            if oneTap.isTrollStore {
+                                Text("Nếu máy mở Kính lúp, hãy vào TrollStore → Settings → bật URL Scheme Enabled, hoặc dùng nút Tải & Chia sẻ file .IPA bên dưới.")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(UIColor.secondarySystemBackground))
-                    .cornerRadius(12)
-                }
 
-                Text("Lưu ý iOS: Apple không cho ứng dụng ngoài App Store tự cài đè ngầm. Nếu iPhone có sẵn AltStore / SideStore / TrollStore, bạn có thể bấm cài 1 chạm ngay trên máy; hoặc tải file .IPA về để cài bằng Sideloadly.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                if let oneTap = IosAppUpdater.preferredOneTapInstaller(for: info.ipaDownloadUrl) {
                     Button {
-                        UIApplication.shared.open(oneTap.url)
+                        downloadError = nil
+                        isDownloadingIpa = true
+                        IosAppUpdater.downloadIpaToTemp(from: info.ipaDownloadUrl, fileName: info.assetName) { result in
+                            isDownloadingIpa = false
+                            switch result {
+                            case .success(let fileUrl):
+                                downloadedIpa = DownloadedIpaItem(url: fileUrl)
+                            case .failure(let err):
+                                downloadError = err.localizedDescription
+                            }
+                        }
                     } label: {
-                        Label("Cập nhật 1 chạm qua \(oneTap.name)", systemImage: "bolt.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .background(Color(red: 0.063, green: 0.725, blue: 0.506))
-                            .foregroundColor(Color(red: 0.059, green: 0.09, blue: 0.165))
-                            .cornerRadius(12)
-                    }
-                }
-
-                Button {
-                    if let url = URL(string: info.ipaDownloadUrl) {
-                        UIApplication.shared.open(url)
-                    }
-                } label: {
-                    Label("Tải file \(info.assetName)", systemImage: "arrow.down.circle.fill")
-                        .font(.headline)
+                        HStack(spacing: 8) {
+                            if isDownloadingIpa {
+                                ProgressView()
+                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                Text("Đang tải \(info.assetName)...")
+                                    .font(.headline)
+                            } else {
+                                Label("Tải & Mở file .IPA (AltStore / ESign / Tệp)", systemImage: "square.and.arrow.up.fill")
+                                    .font(.headline)
+                            }
+                        }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
                         .background(Color(red: 0.114, green: 0.306, blue: 0.847))
                         .foregroundColor(.white)
                         .cornerRadius(12)
-                }
+                    }
+                    .disabled(isDownloadingIpa)
 
-                Spacer()
+                    if let downloadError = downloadError, !downloadError.isEmpty {
+                        Text(downloadError)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button {
+                        if let url = URL(string: info.ipaDownloadUrl) {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        Label("Tải trực tiếp trên Safari", systemImage: "safari.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Color(UIColor.secondarySystemBackground))
+                            .foregroundColor(.primary)
+                            .cornerRadius(12)
+                    }
+                }
+                .padding(20)
             }
-            .padding(20)
             .navigationTitle("Cập nhật ứng dụng")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Đóng") { onDismiss() }
                 }
+            }
+            .sheet(item: $downloadedIpa) { item in
+                IpaActivitySheet(fileUrl: item.url)
             }
         }
         .navigationViewStyle(.stack)
