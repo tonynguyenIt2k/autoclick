@@ -128,8 +128,8 @@ final class BarcodeSharedStore {
     static let appGroupId = "group.com.qrbatch.keyboard"
     static let defaultChannelId = ""
     static let defaultGithubRepo = "tonynguyenit2k/autoclick"
-    static let defaultWebAppUrl = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
-    static let currentVersionName = "1.10.14"
+    static let defaultWebAppUrl = "https://ais-pre-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
+    static let currentVersionName = "1.10.15"
 
     private let keyChannelId = "qrbatch_channel_id"
     private let keyItemsJson = "qrbatch_items_json"
@@ -927,6 +927,15 @@ final class BarcodeSharedStore {
 
     func isInJoinedSession() -> Bool {
         return readBool(keyJoinedSessionActive) && isValidChannelId(getChannelId())
+    }
+
+    func getPersonalChannelId() -> String {
+        if isInJoinedSession() {
+            let saved = (readString(keyPersonalChannelId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return isValidChannelId(saved) ? saved : ""
+        }
+        let ch = getChannelId()
+        return isValidChannelId(ch) ? ch : ""
     }
 
     func getJoinedSessionName() -> String {

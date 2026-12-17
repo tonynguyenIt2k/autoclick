@@ -333,20 +333,25 @@ object FirebaseSyncClient {
         onResult: (Boolean, String) -> Unit
     ) {
         val appCtx = context.applicationContext
-        val channelId = getChannelId(appCtx)
+        val channelId = QrAuthHelper.getPersonalChannelId(appCtx)
         if (!QrAuthHelper.isValidChannelId(channelId)) {
             mainHandler.post {
-                onResult(false, "App điện thoại chưa có Mã kênh đồng bộ hợp lệ.")
+                onResult(
+                    false,
+                    "Bạn đang ở chế độ khách tham gia phiên kiểm hoặc chưa đăng nhập tài khoản cá nhân."
+                )
             }
             return
         }
+        val ownerSecret = QrAuthHelper.getOrCreateOwnerSecret(appCtx)
 
         executor.execute {
             val res = performApproveWebQrLogin(
                 sessionId = sessionId.trim(),
                 channelId = channelId,
                 accountLabel = accountLabel.trim().ifBlank { "QRBatch Mobile" }.take(80),
-                apkRepo = apkRepo.trim().take(120)
+                apkRepo = apkRepo.trim().take(120),
+                ownerSecret = ownerSecret
             )
             mainHandler.post { onResult(res.first, res.second) }
         }
@@ -356,7 +361,8 @@ object FirebaseSyncClient {
         sessionId: String,
         channelId: String,
         accountLabel: String,
-        apkRepo: String
+        apkRepo: String,
+        ownerSecret: String
     ): Pair<Boolean, String> {
         var conn: HttpURLConnection? = null
         return try {
@@ -369,6 +375,9 @@ object FirebaseSyncClient {
                 put("channelId", JSONObject().put("stringValue", channelId))
                 put("accountLabel", JSONObject().put("stringValue", accountLabel))
                 put("apkRepo", JSONObject().put("stringValue", apkRepo))
+                if (QrAuthHelper.isValidOwnerSecret(ownerSecret)) {
+                    put("ownerSecret", JSONObject().put("stringValue", ownerSecret.trim()))
+                }
                 put("status", JSONObject().put("stringValue", "approved"))
             }
 

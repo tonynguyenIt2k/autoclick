@@ -11,13 +11,13 @@ data class TapPoint(
 )
 
 data class AutoClickConfig(
-    var intervalMs: Long = 2100L,
-    var totalCycles: Int = 31,
+    var intervalMs: Long = 1200L,
+    var totalCycles: Int = 1,
     var startDelayMs: Long = 3000L,
     var offsetAfterQrMs: Long = 250L,
     var randomJitterPx: Int = 3,
     val points: MutableList<TapPoint> = mutableListOf(
-            TapPoint(label = "Nút Xác nhận", x = 568f, y = 1512f, holdMs = 60L, afterDelayMs = 0L)
+            TapPoint(label = "Nút Xác nhận", x = 540f, y = 2064f, holdMs = 60L, afterDelayMs = 0L)
     )
 ) {
     companion object {

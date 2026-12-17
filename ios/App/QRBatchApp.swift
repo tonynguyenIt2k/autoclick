@@ -775,7 +775,7 @@ struct AuthGateView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "qrcode.viewfinder")
                                     .font(.system(size: 18, weight: .semibold))
-                                Text("Quét QR tham gia phiên kiểm / ghép nối")
+                                Text("Quét QR đăng nhập / Phiên kiểm")
                                     .font(.subheadline.bold())
                             }
                             .frame(maxWidth: .infinity)

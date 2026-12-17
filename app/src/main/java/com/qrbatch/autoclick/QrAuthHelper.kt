@@ -11,7 +11,7 @@ import java.net.URLEncoder
 
 object QrAuthHelper {
 
-    const val DEFAULT_WEB_APP_URL = "https://ais-dev-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
+    const val DEFAULT_WEB_APP_URL = "https://ais-pre-fcsmxjaum4qqcebmo3hzva-816846408329.asia-southeast1.run.app"
 
     private const val PREFS_NAME = "qrbatch_qr_auth_prefs"
     private const val KEY_ACCOUNT_LABEL = "qr_account_label"
@@ -290,6 +290,16 @@ object QrAuthHelper {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_JOINED_SESSION_ACTIVE, false) &&
             isValidChannelId(FirebaseSyncClient.getChannelId(context))
+    }
+
+    fun getPersonalChannelId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_JOINED_SESSION_ACTIVE, false)) {
+            val savedPersonal = prefs.getString(KEY_PERSONAL_CHANNEL, "").orEmpty().trim()
+            return if (isValidChannelId(savedPersonal)) savedPersonal else ""
+        }
+        val ch = FirebaseSyncClient.getChannelId(context)
+        return if (isValidChannelId(ch)) ch else ""
     }
 
     fun getJoinedSessionId(context: Context): String {

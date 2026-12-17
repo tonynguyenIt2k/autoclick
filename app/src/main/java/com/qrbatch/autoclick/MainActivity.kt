@@ -261,7 +261,7 @@ class MainActivity : AppCompatActivity() {
             return@registerForActivityResult
         }
 
-        // 3. Scan QR to pair/sign in directly (qrbatch://pair?c=... or raw qrb_...)
+        // 3. Scan QR to pair/sign in directly (qrbatch://pair?c=...&k=own_... or raw qrb_...)
         val pairPayload = QrAuthHelper.parseQrPayload(raw)
         if (pairPayload != null) {
             QrAuthHelper.saveAccount(this, pairPayload)
@@ -271,10 +271,11 @@ class MainActivity : AppCompatActivity() {
             updateAccessGates()
             Toast.makeText(
                 this,
-                "Đã kết nối kênh đồng bộ! Đang tải danh sách mã...",
+                "Đăng nhập bằng mã QR thành công! Đang đồng bộ dữ liệu...",
                 Toast.LENGTH_SHORT
             ).show()
             triggerFirebaseSync(forceApply = true, showToast = false)
+            refreshCheckSessions()
             return@registerForActivityResult
         }
 
@@ -3104,7 +3105,7 @@ class MainActivity : AppCompatActivity() {
                 dp(48f)
             )
             setOnClickListener {
-                launchQrLoginScanner("Quét mã QR tham gia phiên kiểm hoặc ghép nối")
+                launchQrLoginScanner("Quét mã QR đăng nhập tài khoản hoặc tham gia phiên kiểm")
             }
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(R.drawable.ic_qr_scanner)
@@ -3114,7 +3115,7 @@ class MainActivity : AppCompatActivity() {
                 }
             })
             addView(TextView(this@MainActivity).apply {
-                text = "Quét QR tham gia phiên kiểm"
+                text = "Quét QR đăng nhập / Phiên kiểm"
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.parseColor(colEmeraldText))
@@ -3369,13 +3370,13 @@ class MainActivity : AppCompatActivity() {
     // =========================================================================
     private fun promptConfirmWebQrLogin(sessionId: String) {
         val label = QrAuthHelper.getAccountLabel(this).ifBlank { "QRBatch Mobile" }
-        val channel = FirebaseSyncClient.getChannelId(this)
+        val channel = QrAuthHelper.getPersonalChannelId(this).ifBlank { FirebaseSyncClient.getChannelId(this) }
         val repo = AppUpdater.getGithubRepo(this)
 
         AlertDialog.Builder(this)
             .setTitle("Phê duyệt đăng nhập Web?")
             .setMessage(
-                "Cho phép trình duyệt máy tính đăng nhập cùng dữ liệu tài khoản này?\n\n" +
+                "Cho phép trình duyệt máy tính đăng nhập cùng toàn bộ dữ liệu tài khoản này?\n\n" +
                     "Tài khoản: $label\n" +
                     "Mã kênh: $channel"
             )
@@ -3427,6 +3428,7 @@ class MainActivity : AppCompatActivity() {
                 when (provider) {
                     "google" -> "Đăng nhập bằng Google"
                     "password" -> "Đăng nhập bằng Email & Mật khẩu"
+                    "qr" -> "Đăng nhập bằng mã QR"
                     else -> "Tài khoản QRBatch"
                 }
             }
